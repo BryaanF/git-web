@@ -7,10 +7,14 @@ import type {
   CommitPushState,
   CommitSummary,
   DiffPayload,
+  DiscardResult,
   FileChangeStatus,
   RemoteVerifyResult,
   RepoEntry,
   RepoStatusSummary,
+  UncommitMode,
+  UncommitPreview,
+  UncommitResult,
 } from '../../shared/types.ts';
 import {
   buildUntrackedUnifiedPatch,
@@ -993,23 +997,174 @@ export async function unstageFiles(repoPath: string, paths?: string[]): Promise<
   }
 }
 
-export async function discardUnstagedFile(repoPath: string, filePath: string): Promise<void> {
-  const absPath = await assertSafeWorktreeTarget(repoPath, filePath);
-  const gitPath = toGitSlashPath(filePath);
+function normalizeGitRelativePath(filePath: string): string {
+  return toGitSlashPath(filePath.trim())
+    .replace(/^\.\/+/, '')
+    .replace(/\/+$/, '');
+}
 
-  const untrackedCheck = await runGit(repoPath, [
-    'ls-files',
-    '--others',
-    '--exclude-standard',
-    '--',
-    gitPath,
-  ]);
-  if (untrackedCheck.stdout.trim().length > 0) {
-    await fs.rm(absPath, { force: true, recursive: true });
-    return;
+function uniqueSorted(paths: Iterable<string>): string[] {
+  return [...new Set(paths)].sort((a, b) => a.localeCompare(b));
+}
+
+async function listUntrackedPaths(repoPath: string, paths: string[]): Promise<string[]> {
+  if (paths.length === 0) return [];
+  const res = await runGit(
+    repoPath,
+    ['ls-files', '--others', '--exclude-standard', '-z', '--', ...paths],
+    { readOnly: true },
+  );
+  return res.stdout.split('\0').filter(Boolean);
+}
+
+async function listTrackedPaths(repoPath: string, paths: string[]): Promise<string[]> {
+  if (paths.length === 0) return [];
+  const res = await runGit(repoPath, ['ls-files', '-z', '--', ...paths], { readOnly: true });
+  return res.stdout.split('\0').filter(Boolean);
+}
+
+export interface DiscardChangesOptions {
+  /** Explicit repo-relative paths. Omit (or pass an empty list) to discard every change. */
+  paths?: string[];
+  /** Bulk discard only: also delete untracked files (never applied to explicit paths, which always delete new files). */
+  includeUntracked?: boolean;
+}
+
+/**
+ * Discards uncommitted worktree/index changes for the requested paths (or the whole repo).
+ *
+ * - Tracked modifications, deletions, type changes, and renames are restored from HEAD.
+ * - Staged changes are unstaged first, then restored from HEAD.
+ * - Newly added files (untracked, or staged but absent from HEAD) are removed from disk when
+ *   explicitly targeted, or when a bulk discard opts into `includeUntracked`.
+ * - Conflicted files are never touched; bulk discards report them in `skippedConflicted`.
+ */
+export async function discardChanges(
+  repoPath: string,
+  options: DiscardChangesOptions = {},
+): Promise<DiscardResult> {
+  const rawPaths = Array.isArray(options.paths) ? options.paths : [];
+  const explicit = rawPaths.length > 0;
+  const requested = new Set<string>();
+
+  for (const raw of rawPaths) {
+    const normalized = normalizeGitRelativePath(raw);
+    if (!normalized) {
+      throw new Error('File path is required');
+    }
+    assertSafeRepoPath(repoPath, normalized);
+    requested.add(normalized);
   }
 
-  await runGit(repoPath, ['checkout', '--', gitPath]);
+  const statusRes = await runGit(
+    repoPath,
+    ['status', '--porcelain=v2', '--branch', '-z'],
+    { readOnly: true },
+  );
+  const status = parseStatusPorcelainV2Z(statusRes.stdout);
+
+  const conflicted = new Set(
+    status.conflicted.map((file) => normalizeGitRelativePath(file.path)),
+  );
+  if (explicit) {
+    for (const target of requested) {
+      if (conflicted.has(target)) {
+        throw new Error(
+          `Cannot discard conflicted file "${target}". Resolve the merge conflict manually.`,
+        );
+      }
+    }
+  }
+
+  const matchesRequest = (filePath: string): boolean =>
+    !explicit || requested.has(normalizeGitRelativePath(filePath));
+
+  const stagedTargets = new Set<string>();
+  const restoreTargets = new Set<string>();
+  const removeTargets = new Set<string>();
+  let matchedCount = 0;
+
+  for (const entry of [
+    ...status.staged.map((file) => ({ file, staged: true })),
+    ...status.unstaged.map((file) => ({ file, staged: false })),
+  ]) {
+    const normalizedPath = normalizeGitRelativePath(entry.file.path);
+    const normalizedOldPath = entry.file.oldPath
+      ? normalizeGitRelativePath(entry.file.oldPath)
+      : undefined;
+
+    if (!matchesRequest(normalizedPath) && !(normalizedOldPath && matchesRequest(normalizedOldPath))) {
+      continue;
+    }
+    matchedCount += 1;
+
+    const isNewFile =
+      entry.file.isUntracked ||
+      entry.file.status === 'untracked' ||
+      entry.file.status === 'added' ||
+      entry.file.status === 'copied';
+
+    if (isNewFile) {
+      // Explicit targets always delete new files; bulk discards keep them unless opted in.
+      if (explicit || options.includeUntracked) {
+        removeTargets.add(normalizedPath);
+        if (entry.staged) stagedTargets.add(normalizedPath);
+      }
+      continue;
+    }
+
+    restoreTargets.add(normalizedPath);
+    if (normalizedOldPath) restoreTargets.add(normalizedOldPath);
+    if (entry.staged) {
+      stagedTargets.add(normalizedPath);
+      if (normalizedOldPath) stagedTargets.add(normalizedOldPath);
+    }
+  }
+
+  if (explicit && matchedCount === 0) {
+    throw new Error(`No uncommitted changes found for ${[...requested].join(', ')}`);
+  }
+
+  if (stagedTargets.size > 0) {
+    await unstageFiles(repoPath, [...stagedTargets]);
+  }
+
+  const restoreList = [...restoreTargets];
+  const [untrackedAfterReset, trackedAfterReset] = await Promise.all([
+    listUntrackedPaths(repoPath, restoreList),
+    listTrackedPaths(repoPath, restoreList),
+  ]);
+  const trackedSet = new Set(trackedAfterReset);
+
+  // Files that were staged as new but never existed in HEAD become untracked after reset.
+  for (const target of untrackedAfterReset) {
+    if (explicit || options.includeUntracked) {
+      removeTargets.add(target);
+    }
+  }
+
+  const checkoutTargets = restoreList.filter(
+    (target) => trackedSet.has(target) && !removeTargets.has(target),
+  );
+  if (checkoutTargets.length > 0) {
+    await runGit(repoPath, ['checkout', '--', ...checkoutTargets]);
+  }
+
+  const untrackedDeleted: string[] = [];
+  for (const target of uniqueSorted(removeTargets)) {
+    if (trackedSet.has(target)) continue;
+    const absPath = await assertSafeWorktreeTarget(repoPath, target);
+    await fs.rm(absPath, { force: true, recursive: true });
+    untrackedDeleted.push(target);
+  }
+
+  return {
+    discarded: uniqueSorted(checkoutTargets),
+    untrackedDeleted,
+    skippedConflicted: explicit
+      ? []
+      : uniqueSorted(status.conflicted.map((file) => normalizeGitRelativePath(file.path))),
+  };
 }
 
 export async function createCommit(repoPath: string, summary: string, description = ''): Promise<{ sha: string }> {
@@ -1025,6 +1180,168 @@ export async function createCommit(repoPath: string, summary: string, descriptio
   await runGit(repoPath, args);
   const headRes = await runGit(repoPath, ['rev-parse', 'HEAD']);
   return { sha: headRes.stdout.trim() };
+}
+
+const COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,40}$/;
+
+function assertCommitSha(sha: string): string {
+  const trimmed = sha.trim();
+  if (!COMMIT_SHA_PATTERN.test(trimmed)) {
+    throw new Error('Invalid commit SHA');
+  }
+  return trimmed;
+}
+
+/**
+ * Read-only safety summary used by the uncommit confirmation dialog. A commit can be
+ * uncommitted only when it is a non-root, non-merge ancestor of the current branch HEAD
+ * (soft/mixed reset moves the selected commit and every newer commit back into the index).
+ */
+export async function getUncommitPreview(repoPath: string, sha: string): Promise<UncommitPreview> {
+  const requestedSha = assertCommitSha(sha);
+
+  const resolveRes = await runGit(repoPath, ['rev-parse', '--verify', `${requestedSha}^{commit}`], {
+    allowNonZeroExit: true,
+    readOnly: true,
+  });
+  if (resolveRes.exitCode !== 0) {
+    throw new Error(`Commit ${requestedSha} not found`);
+  }
+  const fullSha = resolveRes.stdout.trim();
+
+  const [metaRes, parentsRes, headRes, branchRes, remoteContainsRes] = await Promise.all([
+    runGit(repoPath, ['show', '--no-patch', '--format=%s', fullSha], { readOnly: true }),
+    runGit(repoPath, ['rev-list', '--parents', '-n', '1', fullSha], { readOnly: true }),
+    runGit(repoPath, ['rev-parse', '--verify', 'HEAD'], {
+      allowNonZeroExit: true,
+      readOnly: true,
+    }),
+    runGit(repoPath, ['symbolic-ref', '--short', '-q', 'HEAD'], {
+      allowNonZeroExit: true,
+      readOnly: true,
+    }),
+    runGit(repoPath, ['branch', '-r', '--contains', fullSha], {
+      allowNonZeroExit: true,
+      readOnly: true,
+    }),
+  ]);
+
+  const subject = metaRes.stdout.trim().split(/\r?\n/)[0] ?? '';
+  const parents = parentsRes.stdout
+    .trim()
+    .split(/\s+/)
+    .slice(1)
+    .filter(Boolean);
+  const headSha = headRes.exitCode === 0 ? headRes.stdout.trim() : null;
+  const isDetached = branchRes.exitCode !== 0;
+  const branch = isDetached ? '' : branchRes.stdout.trim();
+  const pushedToRefs =
+    remoteContainsRes.exitCode === 0
+      ? remoteContainsRes.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line && !line.includes(' -> '))
+      : [];
+
+  const isAncestor = headSha
+    ? (
+        await runGit(repoPath, ['merge-base', '--is-ancestor', fullSha, 'HEAD'], {
+          allowNonZeroExit: true,
+          readOnly: true,
+        })
+      ).exitCode === 0
+    : false;
+
+  let affectedCount = 0;
+  if (isAncestor && parents.length === 1) {
+    const countRes = await runGit(repoPath, ['rev-list', '--count', `${fullSha}^..HEAD`], {
+      allowNonZeroExit: true,
+      readOnly: true,
+    });
+    if (countRes.exitCode === 0) {
+      affectedCount = Number.parseInt(countRes.stdout.trim(), 10) || 0;
+    }
+  }
+
+  const isRoot = parents.length === 0;
+  const isMerge = parents.length > 1;
+  const isHead = Boolean(headSha) && headSha === fullSha;
+
+  let reason: string | undefined;
+  if (!headSha) reason = 'Repository has no commits yet.';
+  else if (isDetached) reason = 'Detached HEAD: switch to a branch before uncommitting.';
+  else if (isRoot) reason = 'The initial commit cannot be uncommitted. Create a correction commit instead.';
+  else if (isMerge) reason = 'Merge commits cannot be uncommitted. Use revert for merge history.';
+  else if (!isAncestor) reason = 'This commit is not part of the current branch history.';
+
+  return {
+    sha: fullSha,
+    shortSha: fullSha.slice(0, 7),
+    subject,
+    branch,
+    isDetached,
+    isHead,
+    isRoot,
+    isMerge,
+    isAncestor,
+    isPushed: pushedToRefs.length > 0,
+    pushedToRefs,
+    affectedCount: reason ? 0 : affectedCount,
+    canUncommit: !reason,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+export interface UncommitOptions {
+  /** `soft` keeps uncommitted changes staged (default), `mixed` leaves them unstaged. */
+  mode?: UncommitMode;
+  /** Required when the target commit already exists on a remote-tracking branch. */
+  confirmPushed?: boolean;
+}
+
+/**
+ * Moves the selected commit (and any newer commits on the current branch) back out of
+ * history with `git reset --soft|--mixed <sha>^`, preserving every file change.
+ */
+export async function uncommitCommit(
+  repoPath: string,
+  sha: string,
+  options: UncommitOptions = {},
+): Promise<UncommitResult> {
+  const mode: UncommitMode = options.mode === 'mixed' ? 'mixed' : 'soft';
+  const preview = await getUncommitPreview(repoPath, sha);
+
+  if (!preview.canUncommit) {
+    throw new Error(preview.reason ?? 'This commit cannot be uncommitted.');
+  }
+  if (preview.isPushed && !options.confirmPushed) {
+    throw new Error(
+      `Commit ${preview.shortSha} is already pushed to ${preview.pushedToRefs.join(', ') || 'a remote'}. Confirm to rewrite local history only.`,
+    );
+  }
+
+  const previousHeadRes = await runGit(repoPath, ['rev-parse', 'HEAD'], { readOnly: true });
+  const previousHeadSha = previousHeadRes.stdout.trim();
+
+  await runGit(repoPath, ['reset', `--${mode}`, `${preview.sha}^`]);
+
+  const newHeadRes = await runGit(repoPath, ['rev-parse', '--verify', 'HEAD'], {
+    allowNonZeroExit: true,
+    readOnly: true,
+  });
+  const newHeadSha = newHeadRes.exitCode === 0 ? newHeadRes.stdout.trim() : null;
+
+  return {
+    sha: preview.sha,
+    shortSha: preview.shortSha,
+    subject: preview.subject,
+    previousHeadSha,
+    newHeadSha,
+    affectedCount: preview.affectedCount,
+    mode,
+    wasPushed: preview.isPushed,
+    pushedToRefs: preview.pushedToRefs,
+  };
 }
 
 export async function fetchRemote(repoPath: string): Promise<{ output: string }> {

@@ -6,6 +6,7 @@ import {
   Plus,
   RotateCcw,
   Send,
+  Undo2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -20,6 +21,7 @@ import type { ChangedFile, DiffPayload, RepoStatusSummary } from '../../shared/t
 import { api } from '../api.ts';
 import { MobileDiffViewer } from './MobileDiffViewer.tsx';
 import { FileStatusBadge } from './StatusBadge.tsx';
+import { UncommitDialog } from './UncommitDialog.tsx';
 
 interface ChangesTabProps {
   repoId: string;
@@ -55,6 +57,9 @@ export function ChangesTab({
   const [commitSummary, setCommitSummary] = useState('');
   const [commitDesc, setCommitDesc] = useState('');
   const [confirmDiscard, setConfirmDiscard] = useState<ChangedFile | null>(null);
+  const [confirmDiscardAll, setConfirmDiscardAll] = useState(false);
+  const [discardIncludeUntracked, setDiscardIncludeUntracked] = useState(false);
+  const [uncommitSha, setUncommitSha] = useState<string | null>(null);
 
   const diffCacheRef = useRef<Map<string, DiffPayload>>(new Map());
   const loadedTargetKeyRef = useRef<string | null>(null);
@@ -76,6 +81,9 @@ export function ChangesTab({
     setDiff(null);
     setDiffError(null);
     setDiffLoading(false);
+    setConfirmDiscard(null);
+    setConfirmDiscardAll(false);
+    setUncommitSha(null);
   }, [repoId]);
 
   // Clear or preserve valid selection when status/filter refreshes, and auto-select on desktop
@@ -213,14 +221,20 @@ export function ChangesTab({
     };
   }, [repoId, selected, selectedFileMeta?.isUntracked, contextLines, refreshTick]);
 
-  const runAction = async (key: string, fn: () => Promise<RepoStatusSummary>) => {
+  const runAction = async (
+    key: string,
+    fn: () => Promise<RepoStatusSummary | { status: RepoStatusSummary }>,
+  ): Promise<RepoStatusSummary | null> => {
     setBusyAction(key);
     setActionError(null);
     try {
-      const next = await fn();
+      const res = await fn();
+      const next = 'status' in res ? res.status : res;
       onStatusUpdated(next);
+      return next;
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Action failed');
+      return null;
     } finally {
       setBusyAction(null);
     }
@@ -305,13 +319,13 @@ export function ChangesTab({
         </button>
 
         <div className="flex shrink-0 items-center gap-1">
-          {!isStaged && file.section === 'unstaged' && (
+          {file.section !== 'conflicted' && (
             <button
               type="button"
               disabled={busyAction !== null}
               onClick={() => setConfirmDiscard(file)}
               className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#30363d] bg-[#161b22] text-[#8b949e] hover:border-rose-500/40 hover:text-rose-400"
-              title="Discard changes"
+              title={isStaged ? 'Discard staged changes' : 'Discard changes'}
               aria-label={`Discard ${file.path}`}
             >
               <RotateCcw className="h-3.5 w-3.5" />
@@ -343,6 +357,21 @@ export function ChangesTab({
   };
 
   const totalWorking = status.unstaged.length + status.staged.length + status.conflicted.length;
+  const untrackedFiles = status.unstaged.filter((file) => file.isUntracked);
+  const uncommitTargetSha = status.headSha && !status.isDetached ? status.headSha : null;
+  const trackedWorkingCount =
+    status.staged.filter((file) => file.status !== 'added' && file.status !== 'copied').length +
+    status.unstaged.filter((file) => !file.isUntracked).length;
+  const newlyAddedCount =
+    untrackedFiles.length +
+    status.staged.filter((file) => file.status === 'added' || file.status === 'copied').length;
+  const discardableCount = trackedWorkingCount + newlyAddedCount;
+  const discardRemovesFile = Boolean(
+    confirmDiscard &&
+      (confirmDiscard.isUntracked ||
+        confirmDiscard.status === 'added' ||
+        confirmDiscard.status === 'copied'),
+  );
 
   return (
     <div className="pb-24">
@@ -355,41 +384,73 @@ export function ChangesTab({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[380px_1fr]">
         {/* File List Pane (Hidden on mobile when a file diff is open) */}
         <div className={`${selected ? 'hidden lg:block' : 'block'} space-y-4`}>
-          {/* Segment filter chips */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setFilter('all')}
-              className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
-                filter === 'all'
-                  ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
-                  : 'bg-[#161b22] text-[#8b949e]'
-              }`}
-            >
-              All ({totalWorking})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilter('unstaged')}
-              className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
-                filter === 'unstaged'
-                  ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
-                  : 'bg-[#161b22] text-[#8b949e]'
-              }`}
-            >
-              Unstaged ({status.unstaged.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilter('staged')}
-              className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
-                filter === 'staged'
-                  ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
-                  : 'bg-[#161b22] text-[#8b949e]'
-              }`}
-            >
-              Staged ({status.staged.length})
-            </button>
+          {/* Segment filter chips + bulk history/working-tree actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setFilter('all')}
+                className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                  filter === 'all'
+                    ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
+                    : 'bg-[#161b22] text-[#8b949e]'
+                }`}
+              >
+                All ({totalWorking})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilter('unstaged')}
+                className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                  filter === 'unstaged'
+                    ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                    : 'bg-[#161b22] text-[#8b949e]'
+                }`}
+              >
+                Unstaged ({status.unstaged.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilter('staged')}
+                className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                  filter === 'staged'
+                    ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                    : 'bg-[#161b22] text-[#8b949e]'
+                }`}
+              >
+                Staged ({status.staged.length})
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {uncommitTargetSha && (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => setUncommitSha(uncommitTargetSha)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-45"
+                  title="Move the latest commit back into the working tree"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  Undo Last Commit
+                </button>
+              )}
+              {discardableCount > 0 && (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    setDiscardIncludeUntracked(false);
+                    setConfirmDiscardAll(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-[11px] font-medium text-[#8b949e] hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-45"
+                  title="Discard every uncommitted change"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Discard All
+                </button>
+              )}
+            </div>
           </div>
 
           {totalWorking === 0 ? (
@@ -397,7 +458,8 @@ export function ChangesTab({
               <CheckCircle2 className="mx-auto h-9 w-9 text-emerald-400/80" />
               <h3 className="mt-2.5 text-sm font-semibold text-[#e6edf3]">Working tree clean</h3>
               <p className="mt-1 text-xs text-[#8b949e]">
-                No unstaged, untracked, or staged changes. Check History to verify pushed commits.
+                No unstaged, untracked, or staged changes. Check History to verify pushed commits or
+                uncommit a mistake.
               </p>
             </div>
           ) : (
@@ -673,15 +735,32 @@ export function ChangesTab({
         </div>
       </div>
 
-      {/* Discard confirmation dialog */}
+      {/* Per-file discard confirmation dialog */}
       {confirmDiscard && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
           <div className="w-full max-w-sm rounded-2xl border border-[#30363d] bg-[#161b22] p-5 shadow-2xl">
-            <h3 className="text-base font-semibold text-[#e6edf3]">Discard changes?</h3>
+            <h3 className="text-base font-semibold text-[#e6edf3]">
+              {discardRemovesFile ? 'Delete uncommitted file?' : 'Discard changes?'}
+            </h3>
             <p className="mt-2 text-xs leading-relaxed text-[#8b949e]">
-              This will permanently discard unstaged changes to{' '}
-              <code className="break-all text-rose-300">{confirmDiscard.path}</code>
-              {confirmDiscard.isUntracked ? ' (untracked file will be deleted).' : '.'}
+              {discardRemovesFile ? (
+                <>
+                  This permanently deletes{' '}
+                  <code className="break-all text-rose-300">{confirmDiscard.path}</code>
+                  {confirmDiscard.section === 'staged'
+                    ? ' from the index and from disk.'
+                    : ' from disk.'}{' '}
+                  The file is not part of any commit yet.
+                </>
+              ) : (
+                <>
+                  This restores{' '}
+                  <code className="break-all text-rose-300">{confirmDiscard.path}</code> to the last
+                  commit (HEAD)
+                  {confirmDiscard.section === 'staged' ? ' and unstages it' : ''}. All local edits to
+                  this file are lost.
+                </>
+              )}
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -697,16 +776,109 @@ export function ChangesTab({
                   const target = confirmDiscard;
                   setConfirmDiscard(null);
                   void runAction(`discard:${target.path}`, () =>
-                    api.discardFile(repoId, target.path),
+                    api.discardFiles(repoId, { paths: [target.path] }),
                   );
                 }}
                 className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500"
               >
-                Discard
+                {discardRemovesFile ? 'Delete file' : 'Discard'}
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* Discard all uncommitted changes dialog */}
+      {confirmDiscardAll && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#30363d] bg-[#161b22] p-5 shadow-2xl">
+            <h3 className="text-base font-semibold text-[#e6edf3]">Discard all changes?</h3>
+            <p className="mt-2 text-xs leading-relaxed text-[#8b949e]">
+              {trackedWorkingCount > 0 ? (
+                <>
+                  This permanently restores{' '}
+                  <strong className="text-[#e6edf3]">
+                    {trackedWorkingCount} tracked file(s)
+                  </strong>{' '}
+                  with staged or unstaged changes back to the last commit (HEAD) and unstages them.
+                  This cannot be undone.
+                </>
+              ) : (
+                <>No tracked files have changes. Only uncommitted new files are affected.</>
+              )}
+            </p>
+            <p className="mt-1.5 text-[11px] text-[#6e7681]">
+              Untracked and newly added files are kept unless you opt in below.
+            </p>
+
+            {newlyAddedCount > 0 && (
+              <label className="mt-3 flex items-start gap-2 rounded-xl border border-[#30363d] bg-[#0d1117] px-3 py-2.5 text-xs text-[#c9d1d9]">
+                <input
+                  type="checkbox"
+                  checked={discardIncludeUntracked}
+                  onChange={(e) => setDiscardIncludeUntracked(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-rose-500"
+                />
+                <span>
+                  Also delete{' '}
+                  <strong className="text-rose-300">{newlyAddedCount} untracked/new file(s)</strong>{' '}
+                  that were never committed.
+                </span>
+              </label>
+            )}
+
+            {status.conflicted.length > 0 && (
+              <p className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
+                {status.conflicted.length} conflicted file(s) will be skipped. Resolve merge
+                conflicts manually.
+              </p>
+            )}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardAll(false)}
+                className="rounded-xl border border-[#30363d] bg-[#21262d] px-4 py-2 text-xs font-medium text-[#e6edf3]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDiscardAll(false);
+                  setSelected(null);
+                  void runAction('discard-all', () =>
+                    api.discardFiles(repoId, {
+                      includeUntracked: discardIncludeUntracked,
+                    }),
+                  );
+                }}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+              >
+                Discard all
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {uncommitSha && (
+        <UncommitDialog
+          repoId={repoId}
+          sha={uncommitSha}
+          onClose={() => setUncommitSha(null)}
+          onUncommitted={(res) => {
+            setUncommitSha(null);
+            onStatusUpdated(res.status);
+            onCommitted();
+            const parsed = parseCommitSubject(res.subject);
+            if (parsed) {
+              setCommitType(parsed.type);
+              setCommitScope(parsed.scope ?? '');
+              setCommitSummary(parsed.description);
+            }
+          }}
+        />
       )}
     </div>
   );

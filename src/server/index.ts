@@ -13,17 +13,19 @@ import { GitCommandError } from './git/runner.ts';
 import {
   checkoutBranch,
   createCommit,
-  discardUnstagedFile,
+  discardChanges,
   fetchRemote,
   getCommitDetail,
   getCommitFileDiff,
   getCommitHistory,
   getRepoStatus,
+  getUncommitPreview,
   getWorkingFileDiff,
   listBranches,
   pullBranch,
   pushBranch,
   stageFiles,
+  uncommitCommit,
   unstageFiles,
   verifyRemoteSync,
 } from './git/service.ts';
@@ -378,13 +380,29 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
   app.post('/api/repos/:id/discard', async (c) => {
     try {
       const repo = resolveRepo(c.req.param('id'));
-      const body = (await c.req.json()) as { path?: string };
-      if (!body.path) {
+      const body = (await c.req.json().catch(() => ({}))) as {
+        path?: string;
+        paths?: unknown;
+        includeUntracked?: boolean;
+      };
+      const rawPaths = Array.isArray(body.paths)
+        ? body.paths
+        : typeof body.path === 'string'
+          ? [body.path]
+          : [];
+      const paths = rawPaths
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => value.trim())
+        .filter(Boolean);
+      if (rawPaths.length > 0 && paths.length === 0) {
         return c.json({ error: 'File path is required' }, 400);
       }
-      await discardUnstagedFile(repo.path, body.path);
+      const result = await discardChanges(repo.path, {
+        paths: paths.length > 0 ? paths : undefined,
+        includeUntracked: body.includeUntracked === true,
+      });
       const status = await getRepoStatus(repo);
-      return c.json(status);
+      return c.json({ status, ...result });
     } catch (err) {
       const parsed = parseErrorPayload(err);
       return c.json({ error: parsed.message }, parsed.status);
@@ -438,6 +456,36 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
       }
       const diff = await getCommitFileDiff(repo.path, c.req.param('sha'), filePath, context);
       return c.json(diff);
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.get('/api/repos/:id/commits/:sha/uncommit-preview', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const preview = await getUncommitPreview(repo.path, c.req.param('sha'));
+      return c.json(preview);
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.post('/api/repos/:id/commits/:sha/uncommit', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const body = (await c.req.json().catch(() => ({}))) as {
+        mode?: string;
+        confirmPushed?: boolean;
+      };
+      const result = await uncommitCommit(repo.path, c.req.param('sha'), {
+        mode: body.mode === 'mixed' ? 'mixed' : 'soft',
+        confirmPushed: body.confirmPushed === true,
+      });
+      const status = await getRepoStatus(repo);
+      return c.json({ status, ...result });
     } catch (err) {
       const parsed = parseErrorPayload(err);
       return c.json({ error: parsed.message }, parsed.status);

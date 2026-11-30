@@ -8,13 +8,17 @@ import { runGit } from '../src/server/git/runner.ts';
 import {
   assertSafeRepoPath,
   checkoutBranch,
+  createCommit,
+  discardChanges,
   getCommitDetail,
   getCommitFileDiff,
   getCommitHistory,
   getRepoStatus,
+  getUncommitPreview,
   getWorkingFileDiff,
   pushBranch,
   stageFiles,
+  uncommitCommit,
   verifyRemoteSync,
 } from '../src/server/git/service.ts';
 
@@ -164,6 +168,238 @@ test('Git integration: unstaged, untracked, staged diffs & live pushed vs unpush
     assert.equal(commitFileDiff.additions, 1);
     assert.equal(commitFileDiff.deletions, 1);
     assert.equal(parseUnifiedPatch(commitFileDiff.patch).hunks.length, 1);
+  } finally {
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('Discard: restores tracked files, unstages staged edits, renames, and new-file opt-in', async () => {
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-discard-'));
+  const repoPath = path.join(tmpBase, 'repo');
+  const repoEntry = {
+    id: 'discard',
+    name: 'discard',
+    path: repoPath,
+    addedAt: new Date().toISOString(),
+  };
+  const readText = async (relativePath: string) =>
+    (await fs.readFile(path.join(repoPath, relativePath), 'utf8')).replace(/\r\n/g, '\n');
+
+  try {
+    await fs.mkdir(repoPath, { recursive: true });
+    await runGit(repoPath, ['init', '--initial-branch=main']);
+    await runGit(repoPath, ['config', 'user.name', 'Test User']);
+    await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+
+    await fs.writeFile(path.join(repoPath, 'staged.txt'), 'base\n', 'utf8');
+    await fs.writeFile(path.join(repoPath, 'unstaged.txt'), 'base\n', 'utf8');
+    await fs.writeFile(path.join(repoPath, 'renamed.txt'), 'rename me\n', 'utf8');
+    await runGit(repoPath, ['add', '-A']);
+    await runGit(repoPath, ['commit', '-m', 'Initial commit']);
+
+    await fs.writeFile(path.join(repoPath, 'unstaged.txt'), 'local edit\n', 'utf8');
+    await fs.writeFile(path.join(repoPath, 'staged.txt'), 'staged edit\n', 'utf8');
+    await stageFiles(repoPath, ['staged.txt']);
+    await fs.writeFile(path.join(repoPath, 'new-staged.txt'), 'brand new\n', 'utf8');
+    await stageFiles(repoPath, ['new-staged.txt']);
+    await fs.writeFile(path.join(repoPath, 'untracked.txt'), 'untracked\n', 'utf8');
+    await runGit(repoPath, ['mv', 'renamed.txt', 'renamed-new.txt']);
+
+    // 1. Per-file discard restores only the requested tracked file.
+    const single = await discardChanges(repoPath, { paths: ['unstaged.txt'] });
+    assert.deepEqual(single.discarded, ['unstaged.txt']);
+    assert.deepEqual(single.untrackedDeleted, []);
+    assert.equal(await readText('unstaged.txt'), 'base\n');
+    let status = await getRepoStatus(repoEntry);
+    assert.deepEqual(
+      status.staged.map((file) => file.path).sort(),
+      ['new-staged.txt', 'renamed-new.txt', 'staged.txt'],
+    );
+
+    // 2. Per-file discard of a staged new file removes it from the index and disk.
+    const newFile = await discardChanges(repoPath, { paths: ['new-staged.txt'] });
+    assert.deepEqual(newFile.untrackedDeleted, ['new-staged.txt']);
+    await assert.rejects(() => fs.access(path.join(repoPath, 'new-staged.txt')));
+    status = await getRepoStatus(repoEntry);
+    assert.ok(!status.staged.some((file) => file.path === 'new-staged.txt'));
+
+    // 3. Per-file discard of a staged rename restores the original path and removes the new one.
+    const rename = await discardChanges(repoPath, { paths: ['renamed-new.txt'] });
+    assert.deepEqual(rename.discarded, ['renamed.txt']);
+    assert.deepEqual(rename.untrackedDeleted, ['renamed-new.txt']);
+    await assert.rejects(() => fs.access(path.join(repoPath, 'renamed-new.txt')));
+    assert.equal(await readText('renamed.txt'), 'rename me\n');
+
+    // 4. Bulk discard without the untracked opt-in restores tracked staged edits but keeps
+    //    untracked and newly-added files untouched.
+    await fs.writeFile(path.join(repoPath, 'new-staged2.txt'), 'another new file\n', 'utf8');
+    await stageFiles(repoPath, ['new-staged2.txt']);
+    const bulk = await discardChanges(repoPath);
+    assert.deepEqual(bulk.discarded, ['staged.txt']);
+    assert.deepEqual(bulk.untrackedDeleted, []);
+    assert.equal(await readText('staged.txt'), 'base\n');
+    status = await getRepoStatus(repoEntry);
+    assert.deepEqual(status.staged.map((file) => file.path), ['new-staged2.txt']);
+    assert.deepEqual(status.unstaged.map((file) => file.path), ['untracked.txt']);
+
+    // 5. Bulk discard with the opt-in clears tracked and new/untracked worktree files.
+    const full = await discardChanges(repoPath, { includeUntracked: true });
+    assert.deepEqual(full.untrackedDeleted, ['new-staged2.txt', 'untracked.txt']);
+    status = await getRepoStatus(repoEntry);
+    assert.equal(status.staged.length, 0);
+    assert.equal(status.unstaged.length, 0);
+    assert.deepEqual(await discardChanges(repoPath), {
+      discarded: [],
+      untrackedDeleted: [],
+      skippedConflicted: [],
+    });
+
+    await assert.rejects(
+      () => discardChanges(repoPath, { paths: ['missing.txt'] }),
+      /No uncommitted changes found/,
+    );
+  } finally {
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('Uncommit: previews safely and soft/mixed resets preserve working-tree content', async () => {
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-uncommit-'));
+  const repoPath = path.join(tmpBase, 'repo');
+  const repoEntry = {
+    id: 'uncommit',
+    name: 'uncommit',
+    path: repoPath,
+    addedAt: new Date().toISOString(),
+  };
+
+  try {
+    await fs.mkdir(repoPath, { recursive: true });
+    await runGit(repoPath, ['init', '--initial-branch=main']);
+    await runGit(repoPath, ['config', 'user.name', 'Test User']);
+    await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+
+    await fs.writeFile(path.join(repoPath, 'app.txt'), 'v1\n', 'utf8');
+    await runGit(repoPath, ['add', '-A']);
+    await runGit(repoPath, ['commit', '-m', 'Initial commit']);
+    const rootCommit = (await runGit(repoPath, ['rev-parse', 'HEAD'])).stdout.trim();
+
+    await fs.writeFile(path.join(repoPath, 'app.txt'), 'v2\n', 'utf8');
+    await runGit(repoPath, ['commit', '-am', 'features(app): second commit']);
+    const secondCommit = (await runGit(repoPath, ['rev-parse', 'HEAD'])).stdout.trim();
+
+    await fs.writeFile(path.join(repoPath, 'app.txt'), 'v3\n', 'utf8');
+    await runGit(repoPath, ['commit', '-am', 'features(app): third commit']);
+    const thirdCommit = (await runGit(repoPath, ['rev-parse', 'HEAD'])).stdout.trim();
+
+    const rootPreview = await getUncommitPreview(repoPath, rootCommit);
+    assert.equal(rootPreview.canUncommit, false);
+    assert.match(rootPreview.reason ?? '', /initial commit/);
+
+    const headPreview = await getUncommitPreview(repoPath, thirdCommit);
+    assert.equal(headPreview.canUncommit, true);
+    assert.equal(headPreview.isHead, true);
+    assert.equal(headPreview.isPushed, false);
+    assert.equal(headPreview.affectedCount, 1);
+    assert.equal(headPreview.subject, 'features(app): third commit');
+
+    const soft = await uncommitCommit(repoPath, thirdCommit, { mode: 'soft' });
+    assert.equal(soft.mode, 'soft');
+    assert.equal(soft.affectedCount, 1);
+    assert.equal(soft.previousHeadSha, thirdCommit);
+    assert.equal(soft.newHeadSha, secondCommit);
+    assert.equal(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8'), 'v3\n');
+    let status = await getRepoStatus(repoEntry);
+    assert.deepEqual(status.staged.map((file) => file.path), ['app.txt']);
+    assert.equal(status.unstaged.length, 0);
+    assert.equal((await getCommitHistory(repoPath, 20, 0)).commits.length, 2);
+
+    // Re-commit the staged fix, then add a newer commit so a middle uncommit affects both.
+    const recommit = await createCommit(repoPath, 'features(app): fixed third commit', 'restore v3');
+    await fs.writeFile(path.join(repoPath, 'app.txt'), 'v4\n', 'utf8');
+    await runGit(repoPath, ['commit', '-am', 'features(app): fourth commit']);
+
+    const middlePreview = await getUncommitPreview(repoPath, recommit.sha);
+    assert.equal(middlePreview.isHead, false);
+    assert.equal(middlePreview.affectedCount, 2);
+
+    const mixed = await uncommitCommit(repoPath, recommit.sha, { mode: 'mixed' });
+    assert.equal(mixed.mode, 'mixed');
+    assert.equal(mixed.affectedCount, 2);
+    assert.equal(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8'), 'v4\n');
+    status = await getRepoStatus(repoEntry);
+    assert.equal(status.staged.length, 0);
+    assert.deepEqual(status.unstaged.map((file) => file.path), ['app.txt']);
+    assert.equal((await getCommitHistory(repoPath, 20, 0)).commits.length, 2);
+
+    // Merge commits are rejected instead of rewriting merge history.
+    await runGit(repoPath, ['checkout', '-b', 'feature']);
+    await fs.writeFile(path.join(repoPath, 'feature.txt'), 'feature\n', 'utf8');
+    await runGit(repoPath, ['add', '-A']);
+    await runGit(repoPath, ['commit', '-m', 'features(feature): add feature file']);
+    await runGit(repoPath, ['checkout', 'main']);
+    await runGit(repoPath, ['merge', '--no-ff', 'feature', '-m', 'chores: merge feature branch']);
+    const mergeSha = (await runGit(repoPath, ['rev-parse', 'HEAD'])).stdout.trim();
+    const mergePreview = await getUncommitPreview(repoPath, mergeSha);
+    assert.equal(mergePreview.isMerge, true);
+    assert.equal(mergePreview.canUncommit, false);
+    assert.match(mergePreview.reason ?? '', /Merge commits/);
+
+    // Detached HEAD is rejected to avoid rewriting history outside a branch.
+    await runGit(repoPath, ['checkout', '--detach']);
+    const detachedPreview = await getUncommitPreview(repoPath, mergeSha);
+    assert.equal(detachedPreview.isDetached, true);
+    assert.equal(detachedPreview.canUncommit, false);
+    assert.match(detachedPreview.reason ?? '', /Detached HEAD/);
+  } finally {
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('Uncommit: already-pushed commits require explicit confirmation and never touch the remote', async () => {
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-uncommit-pushed-'));
+  const bareRemote = path.join(tmpBase, 'origin.git');
+  const repoPath = path.join(tmpBase, 'repo');
+
+  try {
+    await fs.mkdir(bareRemote, { recursive: true });
+    await runGit(bareRemote, ['init', '--bare', '--initial-branch=main']);
+
+    await fs.mkdir(repoPath, { recursive: true });
+    await runGit(repoPath, ['init', '--initial-branch=main']);
+    await runGit(repoPath, ['config', 'user.name', 'Test User']);
+    await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+    await runGit(repoPath, ['remote', 'add', 'origin', bareRemote]);
+
+    await fs.writeFile(path.join(repoPath, 'app.txt'), 'base\n', 'utf8');
+    await runGit(repoPath, ['add', '-A']);
+    await runGit(repoPath, ['commit', '-m', 'Initial commit']);
+    await runGit(repoPath, ['push', '-u', 'origin', 'main']);
+
+    await fs.writeFile(path.join(repoPath, 'app.txt'), 'pushed change\n', 'utf8');
+    await runGit(repoPath, ['commit', '-am', 'features(app): pushed change']);
+    const pushedSha = (await runGit(repoPath, ['rev-parse', 'HEAD'])).stdout.trim();
+    await runGit(repoPath, ['push']);
+
+    const preview = await getUncommitPreview(repoPath, pushedSha);
+    assert.equal(preview.isPushed, true);
+    assert.ok(preview.pushedToRefs.includes('origin/main'));
+
+    await assert.rejects(() => uncommitCommit(repoPath, pushedSha), /already pushed/);
+
+    const confirmed = await uncommitCommit(repoPath, pushedSha, {
+      mode: 'soft',
+      confirmPushed: true,
+    });
+    assert.equal(confirmed.wasPushed, true);
+    assert.equal(confirmed.affectedCount, 1);
+    assert.equal(
+      await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8'),
+      'pushed change\n',
+    );
+
+    const remoteHead = (await runGit(bareRemote, ['rev-parse', 'refs/heads/main'])).stdout.trim();
+    assert.equal(remoteHead, pushedSha);
   } finally {
     await fs.rm(tmpBase, { recursive: true, force: true });
   }

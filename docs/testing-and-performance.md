@@ -11,7 +11,7 @@ Verification guide, backend/frontend performance benchmarks, and production bund
 | [`tests/commit-standard.test.ts`](../tests/commit-standard.test.ts) | Parser, formatter, 4-type commit validation, `--range` checks, and CLI validator |
 | [`tests/diff-view.test.ts`](../tests/diff-view.test.ts) | Working-tree diff payloads, `@git-diff-view/file` patch headers, and `ChangesTab` empty state |
 | [`tests/fs-browse.test.ts`](../tests/fs-browse.test.ts) | Host folder browser, `.git` detection, auth `401`/`200`, CSRF/origin checks, DNS-rebinding guard, rate limit, and `--workspace-root` confinement |
-| [`tests/git-engine.test.ts`](../tests/git-engine.test.ts) | Porcelain-v2 parser, path traversal & branch-flag injection guards, and `git init --bare` + `push` integration |
+| [`tests/git-engine.test.ts`](../tests/git-engine.test.ts) | Porcelain-v2 parser, path traversal & branch-flag injection guards, discard (staged/unstaged/rename/untracked), uncommit safety + soft/mixed resets, and `git init --bare` + `push` integration |
 | [`tests/network.test.ts`](../tests/network.test.ts) | Port spec parser, safe non-privileged port resolver, and LAN/Tailscale network discovery |
 | [`tests/performance.test.ts`](../tests/performance.test.ts) | Parser, HTTP/Git E2E, `DiffFile`/React SSR render SLAs, and Vite bundle budgets |
 | [`tests/pm2-autostart.test.ts`](../tests/pm2-autostart.test.ts) | PM2 ecosystem preset, silent Windows Startup VBS generator, and Task Scheduler args |

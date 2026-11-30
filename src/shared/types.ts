@@ -62,6 +62,51 @@ export interface DiffPayload {
   note?: string;
 }
 
+export interface DiscardResult {
+  discarded: string[];
+  untrackedDeleted: string[];
+  skippedConflicted: string[];
+}
+
+export interface DiscardResponse extends DiscardResult {
+  status: RepoStatusSummary;
+}
+
+export type UncommitMode = 'soft' | 'mixed';
+
+export interface UncommitPreview {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  branch: string;
+  isDetached: boolean;
+  isHead: boolean;
+  isRoot: boolean;
+  isMerge: boolean;
+  isAncestor: boolean;
+  isPushed: boolean;
+  pushedToRefs: string[];
+  affectedCount: number;
+  canUncommit: boolean;
+  reason?: string;
+}
+
+export interface UncommitResult {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  previousHeadSha: string;
+  newHeadSha: string | null;
+  affectedCount: number;
+  mode: UncommitMode;
+  wasPushed: boolean;
+  pushedToRefs: string[];
+}
+
+export interface UncommitResponse extends UncommitResult {
+  status: RepoStatusSummary;
+}
+
 export type CommitPushState = 'pushed' | 'unpushed' | 'remote_only';
 
 export interface CommitSummary {

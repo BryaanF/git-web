@@ -4,10 +4,14 @@ import type {
   CommitHistoryResponse,
   DiffPayload,
   DirectoryBrowseResponse,
+  DiscardResponse,
   RemoteVerifyResult,
   RepoEntry,
   RepoStatusSummary,
   ServerNetworkInfo,
+  UncommitMode,
+  UncommitPreview,
+  UncommitResponse,
 } from '../shared/types.ts';
 
 const TOKEN_STORAGE_KEY = 'gitdock_pairing_token';
@@ -129,11 +133,32 @@ export const api = {
       body: JSON.stringify({ paths }),
     }),
 
-  discardFile: (repoId: string, filePath: string) =>
-    requestJson<RepoStatusSummary>(`/api/repos/${encodeURIComponent(repoId)}/discard`, {
+  discardFiles: (
+    repoId: string,
+    options: { paths?: string[]; includeUntracked?: boolean } = {},
+  ) =>
+    requestJson<DiscardResponse>(`/api/repos/${encodeURIComponent(repoId)}/discard`, {
       method: 'POST',
-      body: JSON.stringify({ path: filePath }),
+      body: JSON.stringify(options),
     }),
+
+  getUncommitPreview: (repoId: string, sha: string) =>
+    requestJson<UncommitPreview>(
+      `/api/repos/${encodeURIComponent(repoId)}/commits/${encodeURIComponent(sha)}/uncommit-preview`,
+    ),
+
+  uncommitCommit: (
+    repoId: string,
+    sha: string,
+    options: { mode?: UncommitMode; confirmPushed?: boolean } = {},
+  ) =>
+    requestJson<UncommitResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/commits/${encodeURIComponent(sha)}/uncommit`,
+      {
+        method: 'POST',
+        body: JSON.stringify(options),
+      },
+    ),
 
   commit: (repoId: string, summary: string, description: string) =>
     requestJson<{ sha: string; status: RepoStatusSummary }>(

@@ -506,6 +506,7 @@ export function App() {
                   status={status}
                   refreshTick={refreshTick}
                   onStatusUpdated={handleStatusUpdated}
+                  onOpenChanges={() => setTab('changes')}
                 />
               </Suspense>
             )}
