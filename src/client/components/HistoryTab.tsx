@@ -105,6 +105,8 @@ export function CommitDetailPanel({
       onChangeContextLines={onChangeContextLines}
       sectionLabel={`Commit ${selectedCommitSha.slice(0, 7)}`}
       inline={inlineMode}
+      // Inline diffs live inside the desktop detail pane, so stick to that pane's top
+      stickyHeaderTopClassName={inlineMode ? 'top-[52px] lg:top-0' : undefined}
       preferences={diffPreferences}
       onChangePreferences={onChangePreferences}
       onBack={inlineMode ? undefined : onCollapseFile}
@@ -337,6 +339,7 @@ export function HistoryTab({
 
   const diffCacheRef = useRef<Map<string, DiffPayload>>(new Map());
   const fileRowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const detailPaneRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollRef = useRef<{
     path: string;
     mode: 'anchor' | 'top';
@@ -351,6 +354,11 @@ export function HistoryTab({
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
   }, []);
+
+  // Each commit starts at the top of its own detail scroll pane (desktop split view)
+  useLayoutEffect(() => {
+    detailPaneRef.current?.scrollTo({ top: 0 });
+  }, [selectedCommitSha]);
 
   const loadCommits = async (offset = 0, append = false) => {
     setLoading(true);
@@ -502,27 +510,30 @@ export function HistoryTab({
     pendingScrollRef.current = null;
 
     if (typeof window === 'undefined') return;
+    const pane = detailPaneRef.current;
     const btn = fileRowRefs.current.get(pending.path);
-    if (!btn) return;
+    if (!pane || !btn) return;
 
-    const currentTop = btn.getBoundingClientRect().top;
+    const paneTop = pane.getBoundingClientRect().top;
+    const rowTop = (el: HTMLButtonElement) => el.getBoundingClientRect().top - paneTop;
+
     if (pending.mode === 'anchor') {
       // Keep clicked file row anchored under the cursor if an open diff collapsed above it
-      const delta = currentTop - pending.prevTop;
+      const delta = rowTop(btn) - pending.prevTop;
       if (Math.abs(delta) > 1) {
-        window.scrollBy(0, delta);
+        pane.scrollBy({ top: delta });
       }
-      const afterTop = btn.getBoundingClientRect().top;
-      const maxComfortTop = Math.max(64, window.innerHeight - 280);
-      if (afterTop < 64) {
-        window.scrollBy(0, afterTop - 64);
+      const afterTop = rowTop(btn);
+      const maxComfortTop = Math.max(8, pane.clientHeight - 280);
+      if (afterTop < 8) {
+        pane.scrollBy({ top: afterTop - 8 });
       } else if (afterTop > maxComfortTop) {
-        window.scrollBy({ top: afterTop - maxComfortTop, behavior: 'smooth' });
+        pane.scrollBy({ top: afterTop - maxComfortTop, behavior: 'smooth' });
       }
     } else {
-      const stickyOffset = 64;
-      if (Math.abs(currentTop - stickyOffset) > 4) {
-        window.scrollBy({ top: currentTop - stickyOffset, behavior: 'smooth' });
+      const stickyOffset = 8;
+      if (Math.abs(rowTop(btn) - stickyOffset) > 4) {
+        pane.scrollBy({ top: rowTop(btn) - stickyOffset, behavior: 'smooth' });
       }
     }
   }, [selectedFilePath, isDesktop]);
@@ -535,11 +546,12 @@ export function HistoryTab({
       return;
     }
     const btn = fileRowRefs.current.get(filePath);
-    if (isDesktop && btn) {
+    const pane = detailPaneRef.current;
+    if (isDesktop && btn && pane) {
       pendingScrollRef.current = {
         path: filePath,
         mode: 'anchor',
-        prevTop: btn.getBoundingClientRect().top,
+        prevTop: btn.getBoundingClientRect().top - pane.getBoundingClientRect().top,
       };
     }
     setSelectedFilePath(filePath);
@@ -550,7 +562,7 @@ export function HistoryTab({
       pendingScrollRef.current = {
         path: filePath,
         mode: 'top',
-        prevTop: 64,
+        prevTop: 0,
       };
     }
     setSelectedFilePath(filePath);
@@ -672,13 +684,14 @@ export function HistoryTab({
     }
   };
 
+  // Desktop height = viewport - app header (52px + 1px border + safe-area) - main top padding (1rem)
   return (
-    <div className="space-y-4 pb-24">
+    <div className="space-y-4 pb-24 lg:flex lg:h-[calc(100dvh_-_53px_-_1rem_-_env(safe-area-inset-top))] lg:flex-col lg:pb-0">
       {/* Remote Sync & Live Verification Card (visible when browsing history or on desktop) */}
       <div
         className={`${
           selectedCommitSha ? 'hidden lg:block' : 'block'
-        } rounded-2xl border border-[#30363d] bg-[#161b22] p-3.5`}
+        } shrink-0 rounded-2xl border border-[#30363d] bg-[#161b22] p-3.5`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -787,7 +800,7 @@ export function HistoryTab({
       </div>
 
       {uncommitFeedback && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+        <div className="shrink-0 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="leading-relaxed">{uncommitFeedback}</p>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -812,10 +825,12 @@ export function HistoryTab({
         </div>
       )}
 
-      {/* Main Split Grid */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[400px_1fr]">
+      {/* Desktop: fixed-height split with independent scroll panes (commits left, detail right) */}
+      <div className="grid grid-cols-1 gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[400px_1fr] lg:grid-rows-1 lg:overflow-hidden">
         {/* Commit List */}
-        <div className={`${selectedCommitSha ? 'hidden lg:block' : 'block'} space-y-3`}>
+        <div
+          className={`pane-scroll space-y-3 ${selectedCommitSha ? 'hidden lg:block' : 'block'} lg:min-h-0 lg:overflow-y-auto lg:pr-1`}
+        >
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -907,7 +922,10 @@ export function HistoryTab({
         </div>
 
         {/* Commit Detail + Inline/Drilldown Diff Viewer Pane */}
-        <div className={`${selectedCommitSha ? 'block' : 'hidden lg:block'} min-w-0 space-y-4`}>
+        <div
+          ref={detailPaneRef}
+          className={`pane-scroll min-w-0 space-y-4 ${selectedCommitSha ? 'block' : 'hidden lg:block'} lg:min-h-0 lg:overflow-y-auto lg:pr-1`}
+        >
           {!selectedCommitSha ? (
             <div className="hidden min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-[#30363d] bg-[#161b22]/50 p-8 text-center lg:flex">
               <GitCommitHorizontal className="h-10 w-10 text-[#484f58]" />

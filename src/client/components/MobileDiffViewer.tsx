@@ -49,6 +49,8 @@ interface MobileDiffViewerProps {
   onNextFile?: () => void;
   filePositionLabel?: string;
   sectionLabel?: string;
+  /** Viewport offset used by the sticky diff header (override inside scroll panes). */
+  stickyHeaderTopClassName?: string;
   emptyTitle?: string;
   emptyDescription?: string;
   actionButton?: {
@@ -162,6 +164,7 @@ export function MobileDiffViewer({
   onNextFile,
   filePositionLabel,
   sectionLabel,
+  stickyHeaderTopClassName = 'top-[52px]',
   emptyTitle,
   emptyDescription,
   actionButton,
@@ -289,7 +292,9 @@ export function MobileDiffViewer({
   return (
     <div className="flex flex-col gap-3">
       {/* Sticky header optimized for mobile thumb navigation */}
-      <div className="sticky top-[52px] z-20 rounded-2xl border border-[#30363d] bg-[#161b22]/95 p-3 shadow-lg backdrop-blur">
+      <div
+        className={`sticky ${stickyHeaderTopClassName} z-20 rounded-2xl border border-[#30363d] bg-[#161b22]/95 p-3 shadow-lg backdrop-blur`}
+      >
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-start gap-2">
             {onBack && (

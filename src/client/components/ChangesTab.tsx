@@ -4,8 +4,8 @@ import {
   ChevronRight,
   Minus,
   Plus,
-  RotateCcw,
   Send,
+  Trash2,
   Undo2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -64,6 +64,7 @@ export function ChangesTab({
   const diffCacheRef = useRef<Map<string, DiffPayload>>(new Map());
   const loadedTargetKeyRef = useRef<string | null>(null);
   const prevRefreshTickRef = useRef<number>(refreshTick);
+  const diffPaneRef = useRef<HTMLDivElement | null>(null);
 
   const flatFiles = useMemo(() => {
     const items: ChangedFile[] = [];
@@ -110,6 +111,11 @@ export function ChangesTab({
       setSelected({ path: flatFiles[0].path, section: flatFiles[0].section });
     }
   }, [flatFiles, selected]);
+
+  // Each file starts at the top of its own diff scroll pane (desktop split view)
+  useEffect(() => {
+    diffPaneRef.current?.scrollTo({ top: 0 });
+  }, [selected?.path, selected?.section]);
 
   const selectedFileMeta = useMemo(() => {
     if (!selected) return undefined;
@@ -328,7 +334,7 @@ export function ChangesTab({
               title={isStaged ? 'Discard staged changes' : 'Discard changes'}
               aria-label={`Discard ${file.path}`}
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
           <button
@@ -373,17 +379,21 @@ export function ChangesTab({
         confirmDiscard.status === 'copied'),
   );
 
+  // Desktop height = viewport - app header (52px + 1px border + safe-area) - main top padding (1rem)
   return (
-    <div className="pb-24">
+    <div className="pb-24 lg:flex lg:h-[calc(100dvh_-_53px_-_1rem_-_env(safe-area-inset-top))] lg:flex-col lg:pb-0">
       {actionError && (
-        <div className="mb-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+        <div className="mb-3 shrink-0 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
           {actionError}
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[380px_1fr]">
+      {/* Desktop: fixed-height split with independent scroll panes (list left, diff right) */}
+      <div className="grid grid-cols-1 gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[380px_1fr] lg:grid-rows-1 lg:overflow-hidden">
         {/* File List Pane (Hidden on mobile when a file diff is open) */}
-        <div className={`${selected ? 'hidden lg:block' : 'block'} space-y-4`}>
+        <div
+          className={`pane-scroll space-y-4 ${selected ? 'hidden lg:block' : 'block'} lg:min-h-0 lg:overflow-y-auto lg:pr-1`}
+        >
           {/* Segment filter chips + bulk history/working-tree actions */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -446,7 +456,7 @@ export function ChangesTab({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-[11px] font-medium text-[#8b949e] hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-45"
                   title="Discard every uncommitted change"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
+                  <Trash2 className="h-3.5 w-3.5" />
                   Discard All
                 </button>
               )}
@@ -666,7 +676,10 @@ export function ChangesTab({
         </div>
 
         {/* Diff Viewer Pane */}
-        <div className={selected ? 'block' : 'hidden lg:block'}>
+        <div
+          ref={diffPaneRef}
+          className={`pane-scroll ${selected ? 'block' : 'hidden lg:block'} lg:min-h-0 lg:overflow-y-auto lg:pr-1`}
+        >
           <MobileDiffViewer
             diff={selected ? diff : null}
             loading={Boolean(selected) && diffLoading}
@@ -674,6 +687,7 @@ export function ChangesTab({
             contextLines={contextLines}
             onChangeContextLines={setContextLines}
             onBack={selected ? () => setSelected(null) : undefined}
+            stickyHeaderTopClassName="top-[52px] lg:top-0"
             sectionLabel={selected?.section}
             emptyTitle={
               totalWorking === 0

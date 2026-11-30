@@ -27,6 +27,32 @@
   padding-top: env(safe-area-inset-top);
 }
 
+/* Desktop Changes split view: each pane is its own scroll container with a slim scrollbar */
+.pane-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #30363d transparent;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.pane-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.pane-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pane-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background-color: #30363d;
+}
+
+.pane-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #484f58;
+}
+
 /* GitHub Desktop inspired Dark Diff Theme overrides for @git-diff-view */
 .gitdock-diff .diff-tailwindcss-wrapper {
   font-variant-ligatures: none;
