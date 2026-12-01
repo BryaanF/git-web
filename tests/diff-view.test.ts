@@ -127,7 +127,7 @@ test('ChangesTab shows clean empty state with no diff loading spinner when no ch
   }
 });
 
-test('HistoryTab CommitDetailPanel renders code diff inline directly below the selected file on desktop', async () => {
+test('HistoryTab CommitDetailPanel renders changed files and code diff side by side with separate scroll panes on desktop', async () => {
   const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const viteServer = await createViteServer({
     root: projectRoot,
@@ -170,7 +170,7 @@ test('HistoryTab CommitDetailPanel renders code diff inline directly below the s
       commit: {
         sha: '122311abcdef0000',
         shortSha: '122311a',
-        subject: 'features(ui): test inline diff placement',
+        subject: 'features(ui): test side-by-side diff layout',
         body: '',
         authorName: 'Tester',
         authorEmail: 'test@example.com',
@@ -211,18 +211,38 @@ test('HistoryTab CommitDetailPanel renders code diff inline directly below the s
       }),
     );
 
-    const firstPos = desktopHtml.indexOf('src/first.ts');
-    const middlePos = desktopHtml.indexOf('src/middle.ts');
+    const firstPos = desktopHtml.indexOf('title="src/first.ts"');
+    const middlePos = desktopHtml.indexOf('title="src/middle.ts"');
+    const lastPos = desktopHtml.indexOf('title="src/last.ts"');
     const diffMarkerPos = desktopHtml.indexOf('Commit 122311a');
     const diffLinePos = desktopHtml.indexOf('data-operator="+"');
-    const lastPos = desktopHtml.indexOf('src/last.ts');
 
-    assert.ok(firstPos >= 0 && middlePos > firstPos, 'Expected first.ts before middle.ts');
-    assert.ok(diffMarkerPos > middlePos, 'Expected inline diff viewer after selected middle.ts');
-    assert.ok(diffLinePos > diffMarkerPos, 'Expected rendered diff hunks after diff header');
-    assert.ok(lastPos > diffLinePos, 'Expected last.ts AFTER the inline diff of middle.ts (not before diff)');
-    assert.ok(desktopHtml.includes('aria-label="Collapse diff"'), 'Expected desktop inline collapse button');
+    assert.ok(desktopHtml.includes('3 changed files'), 'Expected GitHub Desktop changed files count header');
+    assert.ok(desktopHtml.includes('+13') && desktopHtml.includes('-2'), 'Expected aggregate commit diff totals');
+    assert.ok(firstPos >= 0 && middlePos > firstPos && lastPos > middlePos, 'Expected all changed files listed contiguously');
+    assert.ok(diffMarkerPos > lastPos, 'Expected side-by-side code diff pane separate from and after the changed files list');
+    assert.ok(diffLinePos > diffMarkerPos, 'Expected rendered diff hunks inside the diff pane');
+    assert.ok(desktopHtml.includes('lg:overflow-y-auto'), 'Expected independent scroll panes for file list and code diff');
+    assert.ok(desktopHtml.includes('aria-label="Diff settings"'), 'Expected collapsible diff settings toggle button');
+    assert.equal(desktopHtml.includes('aria-expanded="false"'), true, 'Expected diff settings collapsed by default');
+    assert.equal(desktopHtml.includes('>Wrap ON<'), false, 'Expected viewer settings controls hidden until toggled');
+    assert.equal(desktopHtml.includes('aria-label="Collapse diff"'), false);
     assert.equal(desktopHtml.includes('aria-label="Back to files"'), false);
+
+    const { MobileDiffViewer } = (await viteServer.ssrLoadModule('/src/client/components/MobileDiffViewer.tsx')) as typeof import('../src/client/components/MobileDiffViewer.tsx');
+    const expandedSettingsHtml = renderToStaticMarkup(
+      React.createElement(MobileDiffViewer, {
+        diff: diffPayload,
+        loading: false,
+        error: null,
+        contextLines: 3,
+        onChangeContextLines: () => {},
+        defaultSettingsOpen: true,
+      }),
+    );
+    assert.ok(expandedSettingsHtml.includes('Wrap ON'), 'Expected Wrap toggle visible when diff settings expanded');
+    assert.ok(expandedSettingsHtml.includes('Ctx: 3'), 'Expected Context selector visible when diff settings expanded');
+    assert.ok(expandedSettingsHtml.includes('Raw'), 'Expected Raw toggle visible when diff settings expanded');
 
     const commitWithBody: CommitDetail = {
       ...commitDetail,
@@ -239,11 +259,11 @@ test('HistoryTab CommitDetailPanel renders code diff inline directly below the s
         isDesktop: true,
       }),
     );
-    assert.ok(collapsedDescHtml.includes('>Description<'), 'Expected Description toggle button when body exists');
+    assert.ok(collapsedDescHtml.includes('>Description<'), 'Expected Description toggle button when collapsed by default');
     assert.equal(
       collapsedDescHtml.includes('Detailed body explaining what changed and why.'),
       false,
-      'Expected commit description body to be collapsed by default',
+      'Expected commit description body hidden by default on desktop',
     );
 
     const expandedDescHtml = renderToStaticMarkup(
@@ -268,15 +288,31 @@ test('HistoryTab CommitDetailPanel renders code diff inline directly below the s
     );
     assert.equal(noBodyHtml.includes('Description'), false, 'Expected no description toggle when commit body is empty');
 
-    const mobileHtml = renderToStaticMarkup(
+    const mobileFilesHtml = renderToStaticMarkup(
+      React.createElement(CommitDetailPanel, {
+        ...baseProps,
+        commitDetail: commitWithBody,
+        selectedFilePath: null,
+        diff: null,
+        isDesktop: false,
+      }),
+    );
+    assert.ok(mobileFilesHtml.includes('>Description<'), 'Expected mobile description collapsed behind toggle by default');
+    assert.equal(
+      mobileFilesHtml.includes('Detailed body explaining what changed and why.'),
+      false,
+      'Expected mobile description hidden until expanded',
+    );
+
+    const mobileDiffHtml = renderToStaticMarkup(
       React.createElement(CommitDetailPanel, {
         ...baseProps,
         isDesktop: false,
       }),
     );
 
-    assert.ok(mobileHtml.includes('aria-label="Back to files"'), 'Expected mobile drilldown back button');
-    assert.ok(mobileHtml.includes('hidden lg:block'), 'Expected mobile commit list hidden during file diff drilldown');
+    assert.ok(mobileDiffHtml.includes('aria-label="Back to files"'), 'Expected mobile drilldown back button');
+    assert.ok(mobileDiffHtml.includes('hidden lg:flex'), 'Expected mobile file list hidden during file diff drilldown');
   } finally {
     await viteServer.close();
   }

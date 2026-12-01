@@ -12,6 +12,7 @@ import {
   Minus,
   Plus,
   Rows3,
+  Settings,
   WrapText,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -25,9 +26,13 @@ export interface DiffViewerPreferences {
   rawMode: boolean;
 }
 
-export function getDefaultDiffViewerPreferences(): DiffViewerPreferences {
+export function getDefaultDiffViewerPreferences(
+  defaultMode?: DiffViewerPreferences['mode'],
+): DiffViewerPreferences {
   return {
-    mode: typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'split' : 'unified',
+    mode:
+      defaultMode ??
+      (typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'split' : 'unified'),
     wordWrap: true,
     fontSize: 12,
     rawMode: false,
@@ -43,6 +48,7 @@ interface MobileDiffViewerProps {
   onBack?: () => void;
   onCollapse?: () => void;
   inline?: boolean;
+  defaultSettingsOpen?: boolean;
   preferences?: DiffViewerPreferences;
   onChangePreferences?: (next: DiffViewerPreferences) => void;
   onPrevFile?: () => void;
@@ -158,6 +164,7 @@ export function MobileDiffViewer({
   onBack,
   onCollapse,
   inline = false,
+  defaultSettingsOpen = false,
   preferences,
   onChangePreferences,
   onPrevFile,
@@ -172,6 +179,7 @@ export function MobileDiffViewer({
   const [isMobileScreen, setIsMobileScreen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : true,
   );
+  const [settingsOpen, setSettingsOpen] = useState(defaultSettingsOpen);
   const [localPrefs, setLocalPrefs] = useState<DiffViewerPreferences>(() =>
     getDefaultDiffViewerPreferences(),
   );
@@ -290,10 +298,10 @@ export function MobileDiffViewer({
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      {/* Sticky header optimized for mobile thumb navigation */}
+    <div className="flex flex-col gap-2">
+      {/* Compact sticky header with collapsible diff settings so code gets maximum room */}
       <div
-        className={`sticky ${stickyHeaderTopClassName} z-20 rounded-2xl border border-[#30363d] bg-[#161b22]/95 p-3 shadow-lg backdrop-blur`}
+        className={`sticky ${stickyHeaderTopClassName} z-20 rounded-xl border border-[#30363d] bg-[#161b22]/95 px-3 py-2 shadow-lg backdrop-blur`}
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-start gap-2">
@@ -301,7 +309,7 @@ export function MobileDiffViewer({
               <button
                 type="button"
                 onClick={onBack}
-                className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#30363d] bg-[#21262d] text-[#e6edf3] active:scale-95"
+                className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#30363d] bg-[#21262d] text-[#e6edf3] active:scale-95"
                 aria-label="Back to files"
               >
                 <ArrowLeft className="h-4 w-4" />
@@ -349,13 +357,58 @@ export function MobileDiffViewer({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
+            {(onPrevFile || onNextFile) && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={!onPrevFile}
+                  onClick={onPrevFile}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#30363d] bg-[#0d1117] text-[#e6edf3] hover:border-[#484f58] disabled:opacity-30"
+                  aria-label="Previous file"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                {filePositionLabel && (
+                  <span className="px-1 font-mono text-[11px] text-[#8b949e]">
+                    {filePositionLabel}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={!onNextFile}
+                  onClick={onNextFile}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#30363d] bg-[#0d1117] text-[#e6edf3] hover:border-[#484f58] disabled:opacity-30"
+                  aria-label="Next file"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              aria-label="Diff settings"
+              aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen((prev) => !prev)}
+              title={`Diff settings (${effectiveMode === 'split' ? 'Split' : 'Unified'}, ${
+                wordWrap ? 'Wrap ON' : 'H-Scroll'
+              })`}
+              className={`flex h-7 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition ${
+                settingsOpen
+                  ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                  : 'border-[#30363d] bg-[#0d1117] text-[#8b949e] hover:border-[#484f58] hover:text-[#e6edf3]'
+              }`}
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+
             {actionButton && (
               <button
                 type="button"
                 disabled={actionButton.busy}
                 onClick={actionButton.onClick}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-2 text-xs font-semibold transition active:scale-95 disabled:opacity-50 ${
+                className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition active:scale-95 disabled:opacity-50 ${
                   actionButton.variant === 'stage'
                     ? 'bg-emerald-600 text-white hover:bg-emerald-500'
                     : 'border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
@@ -369,13 +422,14 @@ export function MobileDiffViewer({
                 {actionButton.label}
               </button>
             )}
+
             {onCollapse && !onBack && (
               <button
                 type="button"
                 onClick={onCollapse}
                 title="Collapse diff"
                 aria-label="Collapse diff"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#30363d] bg-[#21262d] text-[#8b949e] hover:border-[#484f58] hover:text-[#e6edf3] active:scale-95"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#30363d] bg-[#21262d] text-[#8b949e] hover:border-[#484f58] hover:text-[#e6edf3] active:scale-95"
               >
                 <ChevronUp className="h-4 w-4" />
               </button>
@@ -383,13 +437,13 @@ export function MobileDiffViewer({
           </div>
         </div>
 
-        {/* Viewer controls bar */}
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#30363d]/70 pt-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
+        {/* Collapsible viewer controls bar */}
+        {settingsOpen && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[#30363d]/70 pt-2">
             <button
               type="button"
               onClick={() => updatePrefs({ wordWrap: !wordWrap })}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                 wordWrap
                   ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
                   : 'border-[#30363d] bg-[#0d1117] text-[#8b949e]'
@@ -402,7 +456,7 @@ export function MobileDiffViewer({
             <button
               type="button"
               onClick={() => updatePrefs({ mode: mode === 'unified' ? 'split' : 'unified' })}
-              className="hidden items-center gap-1 rounded-lg border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] md:inline-flex"
+              className="hidden items-center gap-1 rounded-lg border border-[#30363d] bg-[#0d1117] px-2.5 py-1 text-xs font-medium text-[#e6edf3] md:inline-flex"
             >
               {effectiveMode === 'unified' ? (
                 <>
@@ -421,7 +475,7 @@ export function MobileDiffViewer({
               value={contextLines}
               onChange={(e) => onChangeContextLines(Number(e.target.value))}
               aria-label="Context lines"
-              className="rounded-lg border border-[#30363d] bg-[#0d1117] px-2 py-1.5 text-xs text-[#e6edf3] focus:outline-none"
+              className="rounded-lg border border-[#30363d] bg-[#0d1117] px-2 py-1 text-xs text-[#e6edf3] focus:outline-none"
             >
               <option value={3}>Ctx: 3</option>
               <option value={15}>Ctx: 15</option>
@@ -432,7 +486,7 @@ export function MobileDiffViewer({
               value={fontSize}
               onChange={(e) => updatePrefs({ fontSize: Number(e.target.value) })}
               aria-label="Font size"
-              className="rounded-lg border border-[#30363d] bg-[#0d1117] px-2 py-1.5 text-xs text-[#e6edf3] focus:outline-none"
+              className="rounded-lg border border-[#30363d] bg-[#0d1117] px-2 py-1 text-xs text-[#e6edf3] focus:outline-none"
             >
               <option value={11}>11px</option>
               <option value={12}>12px</option>
@@ -442,7 +496,7 @@ export function MobileDiffViewer({
             <button
               type="button"
               onClick={() => updatePrefs({ rawMode: !rawMode })}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium ${
                 rawMode
                   ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
                   : 'border-[#30363d] bg-[#0d1117] text-[#8b949e]'
@@ -452,35 +506,7 @@ export function MobileDiffViewer({
               Raw
             </button>
           </div>
-
-          {(onPrevFile || onNextFile) && (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                disabled={!onPrevFile}
-                onClick={onPrevFile}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#30363d] bg-[#0d1117] text-[#e6edf3] disabled:opacity-30"
-                aria-label="Previous file"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              {filePositionLabel && (
-                <span className="px-1.5 font-mono text-[11px] text-[#8b949e]">
-                  {filePositionLabel}
-                </span>
-              )}
-              <button
-                type="button"
-                disabled={!onNextFile}
-                onClick={onNextFile}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#30363d] bg-[#0d1117] text-[#e6edf3] disabled:opacity-30"
-                aria-label="Next file"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
       {/* Diff Content Area */}

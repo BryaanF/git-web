@@ -277,12 +277,18 @@ export function App() {
   const workingCount = status
     ? status.unstaged.length + status.staged.length + status.conflicted.length
     : 0;
+  const isHistoryView = tab === 'history' && Boolean(status);
+  const shellWidthClass = isHistoryView ? 'max-w-[1920px]' : 'max-w-7xl';
 
   return (
     <div className="min-h-dvh bg-[#0d1117] text-[#e6edf3]">
       {/* Top App Bar */}
       <header className="safe-top sticky top-0 z-30 border-b border-[#30363d] bg-[#0d1117]/95 backdrop-blur">
-        <div className="mx-auto flex h-[52px] max-w-7xl items-center justify-between gap-2 px-3 sm:px-5">
+        <div
+          className={`mx-auto flex h-[52px] ${shellWidthClass} items-center justify-between gap-2 px-3 ${
+            isHistoryView ? 'sm:px-4' : 'sm:px-5'
+          }`}
+        >
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -405,7 +411,11 @@ export function App() {
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-3 pt-4 sm:px-5">
+      <main
+        className={`mx-auto ${shellWidthClass} px-3 ${
+          isHistoryView ? 'pt-3 sm:px-4 lg:pt-2.5' : 'pt-4 sm:px-5'
+        }`}
+      >
         {error && (
           <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
             {error}

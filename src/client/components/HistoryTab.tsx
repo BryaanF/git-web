@@ -2,16 +2,27 @@ import {
   ArrowDownToLine,
   ArrowLeft,
   ArrowUpFromLine,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   CloudCheck,
+  Copy,
   GitCommitHorizontal,
   RefreshCw,
   ShieldAlert,
   Undo2,
+  X,
 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import type {
   CommitDetail,
   CommitPushState,
@@ -52,6 +63,19 @@ export interface CommitDetailPanelProps {
   onChangePreferences?: (next: DiffViewerPreferences) => void;
   onRequestUncommit?: (sha: string) => void;
   registerFileButtonRef?: (filePath: string, el: HTMLButtonElement | null) => void;
+  filesPaneRef?: RefObject<HTMLDivElement | null>;
+  diffPaneRef?: RefObject<HTMLDivElement | null>;
+}
+
+function splitFilePath(filePath: string): { fileName: string; directory: string | null } {
+  const lastSlash = filePath.lastIndexOf('/');
+  if (lastSlash === -1) {
+    return { fileName: filePath, directory: null };
+  }
+  return {
+    fileName: filePath.slice(lastSlash + 1),
+    directory: filePath.slice(0, lastSlash),
+  };
 }
 
 export function CommitDetailPanel({
@@ -76,11 +100,15 @@ export function CommitDetailPanel({
   onChangePreferences,
   onRequestUncommit,
   registerFileButtonRef,
+  filesPaneRef,
+  diffPaneRef,
 }: CommitDetailPanelProps) {
   const [localDescriptionExpanded, setLocalDescriptionExpanded] = useState(false);
+  const [copiedSha, setCopiedSha] = useState(false);
 
   useEffect(() => {
     setLocalDescriptionExpanded(false);
+    setCopiedSha(false);
   }, [selectedCommitSha]);
 
   const isDescriptionExpanded = descriptionExpanded ?? localDescriptionExpanded;
@@ -93,24 +121,61 @@ export function CommitDetailPanel({
     return commitDetail.files.findIndex((f) => f.path === selectedFilePath);
   }, [commitDetail, selectedFilePath]);
 
+  const commitDiffTotals = useMemo(() => {
+    if (!commitDetail) {
+      return { additions: 0, deletions: 0, hasTextStats: false };
+    }
+    let additions = 0;
+    let deletions = 0;
+    let hasTextStats = false;
+    for (const file of commitDetail.files) {
+      if (!file.isBinary) {
+        hasTextStats = true;
+        additions += file.additions;
+        deletions += file.deletions;
+      }
+    }
+    return { additions, deletions, hasTextStats };
+  }, [commitDetail]);
+
+  const handleCopySha = async () => {
+    if (!commitDetail) return;
+    try {
+      await navigator.clipboard.writeText(commitDetail.commit.sha);
+      setCopiedSha(true);
+      setTimeout(() => setCopiedSha(false), 1200);
+    } catch {
+      // Ignore clipboard failures on insecure origins
+    }
+  };
+
   // Mobile Drilldown Level 3: Diff of a specific file inside a commit
   const showMobileFileDiff = !isDesktop && Boolean(selectedFilePath);
 
-  const renderDiffViewer = (inlineMode: boolean) => (
+  const renderDiffViewer = () => (
     <MobileDiffViewer
-      diff={diff}
+      diff={selectedFilePath ? diff : null}
       loading={Boolean(selectedFilePath) && diffLoading}
-      error={diffError}
+      error={selectedFilePath ? diffError : null}
       contextLines={contextLines}
       onChangeContextLines={onChangeContextLines}
       sectionLabel={`Commit ${selectedCommitSha.slice(0, 7)}`}
-      inline={inlineMode}
-      // Inline diffs live inside the desktop detail pane, so stick to that pane's top
-      stickyHeaderTopClassName={inlineMode ? 'top-[52px] lg:top-0' : undefined}
+      inline={false}
+      // Desktop diff pane scrolls independently, so pin the diff toolbar to that pane's top edge
+      stickyHeaderTopClassName="top-[52px] lg:top-0"
       preferences={diffPreferences}
       onChangePreferences={onChangePreferences}
-      onBack={inlineMode ? undefined : onCollapseFile}
-      onCollapse={inlineMode ? onCollapseFile : undefined}
+      onBack={isDesktop ? undefined : onCollapseFile}
+      emptyTitle={
+        commitDetail && commitDetail.files.length === 0
+          ? 'No changed files in this commit'
+          : undefined
+      }
+      emptyDescription={
+        commitDetail && commitDetail.files.length === 0
+          ? 'This commit does not modify any tracked files.'
+          : 'Select a file from the changed files list to inspect its diff alongside.'
+      }
       filePositionLabel={
         commitDetail && selectedFileIndex >= 0
           ? `${selectedFileIndex + 1} / ${commitDetail.files.length}`
@@ -131,164 +196,235 @@ export function CommitDetailPanel({
     />
   );
 
+  if (detailLoading && !commitDetail) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center text-sm text-[#8b949e] lg:rounded-none lg:border-0 lg:bg-transparent">
+        <div className="h-6 w-6 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
+        <p className="mt-3">Loading commit details...</p>
+      </div>
+    );
+  }
+
+  if (detailError && !commitDetail) {
+    return (
+      <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-5 text-sm text-rose-200 lg:m-4">
+        <button
+          type="button"
+          onClick={onBackToCommits}
+          className="mb-3 inline-flex items-center gap-1.5 rounded-lg bg-[#21262d] px-3 py-1.5 text-xs font-medium text-[#e6edf3] lg:hidden"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to commits
+        </button>
+        <p>{detailError}</p>
+      </div>
+    );
+  }
+
+  if (!commitDetail) {
+    return null;
+  }
+
+  const changedFilesLabel = `${commitDetail.files.length} changed ${
+    commitDetail.files.length === 1 ? 'file' : 'files'
+  }`;
+
   return (
     <>
-      {/* Commit Header & Changed Files (hidden on mobile when inspecting a file diff) */}
-      <div className={showMobileFileDiff ? 'hidden lg:block' : 'block'}>
-        {detailLoading && !commitDetail ? (
-          <div className="rounded-2xl border border-[#30363d] bg-[#161b22] p-6 text-center text-sm text-[#8b949e]">
-            Loading commit details...
-          </div>
-        ) : detailError && !commitDetail ? (
-          <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-5 text-sm text-rose-200">
+      <div
+        className={`${
+          showMobileFileDiff ? 'hidden lg:flex' : 'flex'
+        } min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#30363d] bg-[#161b22] lg:rounded-none lg:border-0 lg:bg-transparent`}
+      >
+        {/* Top Commit Header (subject, bounded scrollable description, author/SHA + aggregate stats) */}
+        <div className="shrink-0 border-b border-[#30363d] bg-[#161b22] p-3.5 lg:px-3.5 lg:py-2">
+          <div className="flex items-start gap-2.5">
             <button
               type="button"
               onClick={onBackToCommits}
-              className="mb-3 inline-flex items-center gap-1.5 rounded-lg bg-[#21262d] px-3 py-1.5 text-xs font-medium text-[#e6edf3] lg:hidden"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#30363d] bg-[#21262d] text-[#e6edf3] lg:hidden"
+              aria-label="Back to commits"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to commits
+              <ArrowLeft className="h-4 w-4" />
             </button>
-            <p>{detailError}</p>
-          </div>
-        ) : commitDetail ? (
-          <div className="space-y-3 rounded-2xl border border-[#30363d] bg-[#161b22] p-4">
-            <div className="flex items-start gap-2.5">
-              <button
-                type="button"
-                onClick={onBackToCommits}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#30363d] bg-[#21262d] text-[#e6edf3] lg:hidden"
-                aria-label="Back to commits"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </button>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
+
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <h3 className="min-w-0 flex-1 text-base font-semibold leading-snug text-[#e6edf3] lg:text-[14px]">
+                  {commitDetail.commit.subject}
+                </h3>
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   <PushStateBadge
                     state={commitDetail.commit.pushState}
                     remoteRef={commitDetail.commit.pushedToRefs[0]}
                   />
                   <CommitTypeBadge subject={commitDetail.commit.subject} />
-                  <span className="font-mono text-xs text-[#8b949e]">
-                    {commitDetail.commit.shortSha}
-                  </span>
-                </div>
-                <h3 className="mt-2 text-base font-semibold text-[#e6edf3]">
-                  {commitDetail.commit.subject}
-                </h3>
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[#8b949e]">
-                  <span>{commitDetail.commit.authorName}</span>
-                  <span>·</span>
-                  <span>{new Date(commitDetail.commit.authoredAt).toLocaleString()}</span>
-                  {commitBody && (
-                    <>
-                      <span>·</span>
-                      <button
-                        type="button"
-                        aria-expanded={isDescriptionExpanded}
-                        onClick={handleToggleDescription}
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
-                          isDescriptionExpanded
-                            ? 'border-sky-500/45 bg-sky-500/10 text-sky-300'
-                            : 'border-[#30363d] bg-[#0d1117] text-[#8b949e] hover:border-[#484f58] hover:text-[#e6edf3]'
-                        }`}
-                      >
-                        {isDescriptionExpanded ? (
-                          <ChevronDown className="h-3 w-3" />
-                        ) : (
-                          <ChevronRight className="h-3 w-3" />
-                        )}
-                        {isDescriptionExpanded ? 'Hide description' : 'Description'}
-                      </button>
-                    </>
-                  )}
-                </div>
-                {commitBody && isDescriptionExpanded && (
-                  <pre className="mt-2.5 whitespace-pre-wrap rounded-xl border border-[#30363d]/80 bg-[#0d1117] px-3 py-2.5 font-sans text-xs leading-relaxed text-[#c9d1d9]">
-                    {commitBody}
-                  </pre>
-                )}
-                {onRequestUncommit && commitDetail.commit.pushState !== 'remote_only' && (
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {onRequestUncommit && commitDetail.commit.pushState !== 'remote_only' && (
                     <button
                       type="button"
                       onClick={() => onRequestUncommit(commitDetail.commit.sha)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20"
-                      title="Move this commit and newer local commits back to the working tree"
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20"
+                      title={
+                        commitDetail.commit.pushState === 'pushed'
+                          ? 'Move this already-pushed commit and newer local commits back to the working tree'
+                          : 'Move this commit and newer local commits back to the working tree'
+                      }
                     >
-                      <Undo2 className="h-3.5 w-3.5" />
+                      <Undo2 className="h-3 w-3" />
                       Uncommit
                     </button>
-                    <span className="text-[11px] text-[#6e7681]">
-                      Keep the changes, remove the commit{commitDetail.commit.pushState === 'pushed' ? ' (already pushed)' : ''}.
-                    </span>
+                  )}
+                </div>
+              </div>
+
+              {commitBody && isDescriptionExpanded && (
+                <pre className="pane-scroll mt-1.5 max-h-16 overflow-y-auto whitespace-pre-wrap rounded-lg border border-[#30363d]/80 bg-[#0d1117] px-2.5 py-1.5 font-sans text-xs leading-relaxed text-[#c9d1d9]">
+                  {commitBody}
+                </pre>
+              )}
+
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8b949e]">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="font-medium text-[#c9d1d9]">
+                    {commitDetail.commit.authorName}
+                  </span>
+                  <span>·</span>
+                  <span title={new Date(commitDetail.commit.authoredAt).toLocaleString()}>
+                    {commitDetail.commit.relativeDate}
+                  </span>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySha()}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#0d1117] px-1.5 py-0.5 font-mono text-[11px] text-[#c9d1d9] hover:border-[#484f58]"
+                    title={`Copy full SHA (${commitDetail.commit.sha})`}
+                  >
+                    <span>{commitDetail.commit.shortSha}</span>
+                    {copiedSha ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3 text-[#6e7681]" />
+                    )}
+                  </button>
+                  {commitBody && (
+                    <button
+                      type="button"
+                      aria-expanded={isDescriptionExpanded}
+                      onClick={handleToggleDescription}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                        isDescriptionExpanded
+                          ? 'border-sky-500/45 bg-sky-500/10 text-sky-300'
+                          : 'border-[#30363d] bg-[#0d1117] text-[#8b949e] hover:border-[#484f58] hover:text-[#e6edf3]'
+                      }`}
+                    >
+                      {isDescriptionExpanded ? (
+                        <ChevronDown className="h-3 w-3" />
+                      ) : (
+                        <ChevronRight className="h-3 w-3" />
+                      )}
+                      {isDescriptionExpanded ? 'Hide description' : 'Description'}
+                    </button>
+                  )}
+                </div>
+
+                {commitDiffTotals.hasTextStats && (
+                  <div
+                    className="flex shrink-0 items-center gap-1.5 font-mono text-xs font-semibold"
+                    title="Total additions and deletions across all changed files in this commit"
+                  >
+                    <span className="text-emerald-400">+{commitDiffTotals.additions}</span>
+                    <span className="text-rose-400">-{commitDiffTotals.deletions}</span>
                   </div>
                 )}
               </div>
             </div>
+          </div>
+        </div>
 
-            <div className="border-t border-[#30363d] pt-3">
-              <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-[#8b949e]">
-                Changed Files ({commitDetail.files.length})
-              </div>
+        {/* Bottom Split: Changed Files List (left) alongside Code Changes Diff Viewer (right) */}
+        <div className="lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-[215px_minmax(0,1fr)] lg:grid-rows-1 lg:overflow-hidden xl:grid-cols-[240px_minmax(0,1fr)] 2xl:grid-cols-[280px_minmax(0,1fr)]">
+          {/* Pane 2: Changed Files List (independent vertical scroller on desktop) */}
+          <div className="flex min-h-0 flex-col lg:border-r lg:border-[#30363d] lg:bg-[#161b22]/35">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#30363d]/70 bg-[#161b22]/80 px-4 py-2 lg:border-[#30363d] lg:px-3 lg:py-1.5">
+              <span className="text-xs font-semibold text-[#c9d1d9]">{changedFilesLabel}</span>
+            </div>
+
+            <div
+              ref={filesPaneRef}
+              className="pane-scroll min-h-0 flex-1 space-y-1.5 p-3 lg:space-y-0 lg:overflow-y-auto lg:p-0"
+            >
               {commitDetail.files.length === 0 ? (
-                <p className="py-2 text-xs text-[#6e7681]">No changed files in this commit.</p>
+                <p className="px-2 py-4 text-center text-xs text-[#6e7681]">
+                  No changed files in this commit.
+                </p>
               ) : (
-                <div className="space-y-1.5">
-                  {commitDetail.files.map((file) => {
-                    const active = selectedFilePath === file.path;
-                    return (
-                      <div key={file.path} className="min-w-0">
-                        <button
-                          ref={(el) => registerFileButtonRef?.(file.path, el)}
-                          type="button"
-                          aria-expanded={isDesktop ? active : undefined}
-                          onClick={() => onSelectFile(file.path)}
-                          className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition ${
-                            active
-                              ? 'border-sky-500/60 bg-sky-500/10'
-                              : 'border-[#30363d]/80 bg-[#0d1117] hover:border-[#484f58]'
-                          }`}
-                        >
-                          <div className="flex min-w-0 flex-1 items-center gap-2">
-                            <FileStatusBadge status={file.status} />
-                            <span className="truncate font-mono text-xs text-[#e6edf3]">
-                              {file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-                            </span>
+                commitDetail.files.map((file) => {
+                  const active = selectedFilePath === file.path;
+                  const { fileName, directory } = splitFilePath(file.path);
+                  const pathTitle = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
+                  const subtitle = file.oldPath
+                    ? `${file.oldPath} → ${file.path}`
+                    : directory;
+
+                  return (
+                    <button
+                      key={file.path}
+                      ref={(el) => registerFileButtonRef?.(file.path, el)}
+                      type="button"
+                      title={pathTitle}
+                      aria-current={active ? 'true' : undefined}
+                      onClick={() => onSelectFile(file.path)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition lg:rounded-none lg:border-0 lg:border-b lg:border-[#30363d]/60 lg:px-3 lg:py-2 ${
+                        active
+                          ? 'border-sky-500/60 bg-sky-500/10 lg:bg-[#1f6feb]/15 lg:shadow-[inset_3px_0_0_#38bdf8]'
+                          : 'border-[#30363d]/80 bg-[#0d1117] hover:border-[#484f58] lg:bg-transparent lg:hover:border-[#30363d]/60 lg:hover:bg-[#161b22]/80'
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <FileStatusBadge status={file.status} />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-mono text-xs font-medium text-[#e6edf3]">
+                            {fileName}
                           </div>
-                          <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
-                            {!file.isBinary ? (
-                              <>
-                                <span className="text-emerald-400">+{file.additions}</span>
-                                <span className="text-rose-400">-{file.deletions}</span>
-                              </>
-                            ) : (
-                              <span className="text-[#8b949e]">BIN</span>
-                            )}
-                            {isDesktop && active ? (
-                              <ChevronDown className="h-4 w-4 text-sky-400" />
-                            ) : (
-                              <ChevronRight className="h-4 w-4 text-[#484f58]" />
-                            )}
-                          </div>
-                        </button>
-                        {isDesktop && active && (
-                          <div className="mt-2 min-w-0 border-l-2 border-sky-500/50 pb-1 pl-2.5 sm:pl-3">
-                            {renderDiffViewer(true)}
-                          </div>
-                        )}
+                          {subtitle && (
+                            <div className="truncate font-mono text-[10px] text-[#6e7681]">
+                              {subtitle}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    );
-                  })}
-                </div>
+                      <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
+                        {!file.isBinary ? (
+                          <>
+                            <span className="text-emerald-400">+{file.additions}</span>
+                            <span className="text-rose-400">-{file.deletions}</span>
+                          </>
+                        ) : (
+                          <span className="text-[#8b949e]">BIN</span>
+                        )}
+                        <ChevronRight className="h-4 w-4 text-[#484f58] lg:hidden" />
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>
-        ) : null}
+
+          {/* Pane 3: Code Changes Diff Viewer (independent vertical & horizontal scroller on desktop) */}
+          {!showMobileFileDiff && (
+            <div
+              ref={diffPaneRef}
+              className="pane-scroll hidden min-w-0 bg-[#0d1117] lg:block lg:min-h-0 lg:overflow-y-auto lg:px-2 lg:pb-2"
+            >
+              <div className="lg:pt-2">{renderDiffViewer()}</div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Mobile Commit File Diff (Drilldown Level 3) */}
-      {showMobileFileDiff && <div>{renderDiffViewer(false)}</div>}
+      {showMobileFileDiff && <div>{renderDiffViewer()}</div>}
     </>
   );
 }
@@ -327,7 +463,7 @@ export function HistoryTab({
   const [diffError, setDiffError] = useState<string | null>(null);
   const [contextLines, setContextLines] = useState(3);
   const [diffPreferences, setDiffPreferences] = useState<DiffViewerPreferences>(() =>
-    getDefaultDiffViewerPreferences(),
+    getDefaultDiffViewerPreferences('unified'),
   );
 
   const [verifyResult, setVerifyResult] = useState<RemoteVerifyResult | null>(null);
@@ -339,12 +475,12 @@ export function HistoryTab({
 
   const diffCacheRef = useRef<Map<string, DiffPayload>>(new Map());
   const fileRowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const detailPaneRef = useRef<HTMLDivElement | null>(null);
-  const pendingScrollRef = useRef<{
-    path: string;
-    mode: 'anchor' | 'top';
-    prevTop: number;
-  } | null>(null);
+  const commitsPaneRef = useRef<HTMLDivElement | null>(null);
+  const filesPaneRef = useRef<HTMLDivElement | null>(null);
+  const diffPaneRef = useRef<HTMLDivElement | null>(null);
+  const pendingFileRevealRef = useRef<string | null>(null);
+  const isDesktopRef = useRef(isDesktop);
+  isDesktopRef.current = isDesktop;
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -355,9 +491,10 @@ export function HistoryTab({
     return () => mq.removeEventListener('change', sync);
   }, []);
 
-  // Each commit starts at the top of its own detail scroll pane (desktop split view)
+  // Reset changed-files and code-diff scroll positions independently when switching commits
   useLayoutEffect(() => {
-    detailPaneRef.current?.scrollTo({ top: 0 });
+    filesPaneRef.current?.scrollTo({ top: 0 });
+    diffPaneRef.current?.scrollTo({ top: 0 });
   }, [selectedCommitSha]);
 
   const loadCommits = async (offset = 0, append = false) => {
@@ -375,7 +512,8 @@ export function HistoryTab({
 
   useEffect(() => {
     diffCacheRef.current.clear();
-    pendingScrollRef.current = null;
+    pendingFileRevealRef.current = null;
+    commitsPaneRef.current?.scrollTo({ top: 0 });
     setSelectedCommitSha(null);
     setCommitDetail(null);
     setDetailLoading(false);
@@ -392,6 +530,34 @@ export function HistoryTab({
   useEffect(() => {
     void loadCommits(0, false);
   }, [repoId, refreshTick]);
+
+  const counts = useMemo(() => {
+    return {
+      all: commits.length,
+      pushed: commits.filter((c) => c.pushState === 'pushed').length,
+      unpushed: commits.filter((c) => c.pushState === 'unpushed').length,
+      remote_only: commits.filter((c) => c.pushState === 'remote_only').length,
+    };
+  }, [commits]);
+
+  const filteredCommits = useMemo(() => {
+    if (filter === 'all') return commits;
+    return commits.filter((c) => c.pushState === filter);
+  }, [commits, filter]);
+
+  // On desktop, mirror GitHub Desktop by keeping a valid commit selected immediately
+  useEffect(() => {
+    if (!isDesktop || loading) return;
+    if (filteredCommits.length === 0) {
+      if (selectedCommitSha !== null) {
+        setSelectedCommitSha(null);
+      }
+      return;
+    }
+    if (!selectedCommitSha || !filteredCommits.some((c) => c.sha === selectedCommitSha)) {
+      setSelectedCommitSha(filteredCommits[0].sha);
+    }
+  }, [isDesktop, loading, filteredCommits, selectedCommitSha]);
 
   useEffect(() => {
     if (!selectedCommitSha) {
@@ -416,7 +582,7 @@ export function HistoryTab({
       .then((res) => {
         if (!cancelled) {
           setCommitDetail(res);
-          if (res.files.length > 0 && typeof window !== 'undefined' && window.innerWidth >= 1024) {
+          if (res.files.length > 0 && isDesktopRef.current) {
             setSelectedFilePath(res.files[0].path);
           }
         }
@@ -434,6 +600,13 @@ export function HistoryTab({
       cancelled = true;
     };
   }, [repoId, selectedCommitSha]);
+
+  // Ensure resizing into desktop populates the side-by-side diff pane with the first file
+  useEffect(() => {
+    if (isDesktop && commitDetail && !selectedFilePath && commitDetail.files.length > 0) {
+      setSelectedFilePath(commitDetail.files[0].path);
+    }
+  }, [isDesktop, commitDetail, selectedFilePath]);
 
   const commitFilesRef = useRef(commitDetail?.files ?? []);
   commitFilesRef.current = commitDetail?.files ?? [];
@@ -469,7 +642,7 @@ export function HistoryTab({
         diffCacheRef.current.set(cacheKey, res);
         setDiff(res);
 
-        // Quietly prefetch adjacent next file for instant accordion/step transitions
+        // Quietly prefetch adjacent next file for instant file-list/step transitions
         const files = commitFilesRef.current;
         const idx = files.findIndex((f) => f.path === selectedFilePath);
         const nextFile = idx >= 0 ? files[idx + 1] : undefined;
@@ -504,89 +677,43 @@ export function HistoryTab({
     }
   }, []);
 
+  // Reset code diff scroll to top when switching files, and reveal stepped file only inside its own pane
   useLayoutEffect(() => {
-    const pending = pendingScrollRef.current;
-    if (!pending || !isDesktop || selectedFilePath !== pending.path) return;
-    pendingScrollRef.current = null;
+    diffPaneRef.current?.scrollTo({ top: 0 });
+    const pendingPath = pendingFileRevealRef.current;
+    if (!pendingPath || !isDesktop || selectedFilePath !== pendingPath) return;
+    pendingFileRevealRef.current = null;
 
-    if (typeof window === 'undefined') return;
-    const pane = detailPaneRef.current;
-    const btn = fileRowRefs.current.get(pending.path);
+    const pane = filesPaneRef.current;
+    const btn = fileRowRefs.current.get(pendingPath);
     if (!pane || !btn) return;
 
-    const paneTop = pane.getBoundingClientRect().top;
-    const rowTop = (el: HTMLButtonElement) => el.getBoundingClientRect().top - paneTop;
-
-    if (pending.mode === 'anchor') {
-      // Keep clicked file row anchored under the cursor if an open diff collapsed above it
-      const delta = rowTop(btn) - pending.prevTop;
-      if (Math.abs(delta) > 1) {
-        pane.scrollBy({ top: delta });
-      }
-      const afterTop = rowTop(btn);
-      const maxComfortTop = Math.max(8, pane.clientHeight - 280);
-      if (afterTop < 8) {
-        pane.scrollBy({ top: afterTop - 8 });
-      } else if (afterTop > maxComfortTop) {
-        pane.scrollBy({ top: afterTop - maxComfortTop, behavior: 'smooth' });
-      }
-    } else {
-      const stickyOffset = 8;
-      if (Math.abs(rowTop(btn) - stickyOffset) > 4) {
-        pane.scrollBy({ top: rowTop(btn) - stickyOffset, behavior: 'smooth' });
-      }
+    const paneRect = pane.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    if (btnRect.top < paneRect.top) {
+      pane.scrollBy({ top: btnRect.top - paneRect.top - 8, behavior: 'smooth' });
+    } else if (btnRect.bottom > paneRect.bottom) {
+      pane.scrollBy({ top: btnRect.bottom - paneRect.bottom + 8, behavior: 'smooth' });
     }
   }, [selectedFilePath, isDesktop]);
 
   const handleSelectFileRow = (filePath: string) => {
-    if (isDesktop && selectedFilePath === filePath) {
-      pendingScrollRef.current = null;
-      setSelectedFilePath(null);
-      setDiff(null);
-      return;
-    }
-    const btn = fileRowRefs.current.get(filePath);
-    const pane = detailPaneRef.current;
-    if (isDesktop && btn && pane) {
-      pendingScrollRef.current = {
-        path: filePath,
-        mode: 'anchor',
-        prevTop: btn.getBoundingClientRect().top - pane.getBoundingClientRect().top,
-      };
-    }
+    pendingFileRevealRef.current = null;
     setSelectedFilePath(filePath);
   };
 
   const handleStepFile = (filePath: string) => {
     if (isDesktop) {
-      pendingScrollRef.current = {
-        path: filePath,
-        mode: 'top',
-        prevTop: 0,
-      };
+      pendingFileRevealRef.current = filePath;
     }
     setSelectedFilePath(filePath);
   };
 
   const handleCollapseFile = () => {
-    pendingScrollRef.current = null;
+    pendingFileRevealRef.current = null;
     setSelectedFilePath(null);
     setDiff(null);
   };
-
-  const counts = useMemo(() => {
-    return {
-      all: commits.length,
-      pushed: commits.filter((c) => c.pushState === 'pushed').length,
-      unpushed: commits.filter((c) => c.pushState === 'unpushed').length,
-      remote_only: commits.filter((c) => c.pushState === 'remote_only').length,
-    };
-  }, [commits]);
-
-  const filteredCommits = useMemo(() => {
-    if (filter === 'all') return commits;
-    return commits.filter((c) => c.pushState === filter);
-  }, [commits, filter]);
 
   const handleVerifyLive = async () => {
     setRemoteBusy('verify');
@@ -658,7 +785,7 @@ export function HistoryTab({
         `No file content was lost — changes are ${res.mode === 'soft' ? 'staged' : 'left unstaged'} for review.`,
     );
     diffCacheRef.current.clear();
-    pendingScrollRef.current = null;
+    pendingFileRevealRef.current = null;
     onStatusUpdated(res.status);
     setSelectedCommitSha(null);
     setSelectedFilePath(null);
@@ -684,53 +811,50 @@ export function HistoryTab({
     }
   };
 
-  // Desktop height = viewport - app header (52px + 1px border + safe-area) - main top padding (1rem)
+  // Desktop height = viewport - app header (52px + 1px border + safe-area) - main top padding (0.625rem)
   return (
-    <div className="space-y-4 pb-24 lg:flex lg:h-[calc(100dvh_-_53px_-_1rem_-_env(safe-area-inset-top))] lg:flex-col lg:pb-0">
-      {/* Remote Sync & Live Verification Card (visible when browsing history or on desktop) */}
+    <div className="space-y-4 pb-24 lg:flex lg:h-[calc(100dvh_-_53px_-_0.625rem_-_env(safe-area-inset-top))] lg:flex-col lg:gap-2 lg:space-y-0 lg:pb-2">
+      {/* Remote Sync & Live Verification Bar (compact single-row toolbar on desktop) */}
       <div
         className={`${
           selectedCommitSha ? 'hidden lg:block' : 'block'
-        } shrink-0 rounded-2xl border border-[#30363d] bg-[#161b22] p-3.5`}
+        } shrink-0 rounded-2xl border border-[#30363d] bg-[#161b22] p-3 lg:rounded-xl lg:px-3.5 lg:py-1.5`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-[#8b949e]">
-                Remote Push Verification
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#8b949e]">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8b949e]">
+              Remote Push Verification
+            </span>
+            {status.upstream ? (
+              <span className="rounded-full bg-[#21262d] px-2 py-0.5 font-mono text-[11px] text-sky-300">
+                {status.upstream}
               </span>
-              {status.upstream ? (
-                <span className="rounded-full bg-[#21262d] px-2.5 py-0.5 font-mono text-[11px] text-sky-300">
-                  {status.upstream}
-                </span>
-              ) : (
-                <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] text-amber-300">
-                  No upstream set
-                </span>
-              )}
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-[#8b949e]">
-              <span>
-                Branch: <strong className="font-mono text-[#e6edf3]">{status.branch}</strong>
+            ) : (
+              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-300">
+                No upstream set
               </span>
-              {status.ahead > 0 && (
-                <span className="font-medium text-amber-300">↑ {status.ahead} unpushed</span>
-              )}
-              {status.behind > 0 && (
-                <span className="font-medium text-sky-300">↓ {status.behind} behind</span>
-              )}
-              {status.upstream && status.ahead === 0 && status.behind === 0 && (
-                <span className="font-medium text-emerald-400">Up to date locally</span>
-              )}
-            </div>
+            )}
+            <span className="hidden text-[#30363d] sm:inline">|</span>
+            <span>
+              Branch: <strong className="font-mono text-[#e6edf3]">{status.branch}</strong>
+            </span>
+            {status.ahead > 0 && (
+              <span className="font-medium text-amber-300">↑ {status.ahead} unpushed</span>
+            )}
+            {status.behind > 0 && (
+              <span className="font-medium text-sky-300">↓ {status.behind} behind</span>
+            )}
+            {status.upstream && status.ahead === 0 && status.behind === 0 && (
+              <span className="font-medium text-emerald-400">Up to date locally</span>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={!status.hasRemote || remoteBusy !== null}
               onClick={() => void handleVerifyLive()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-45 lg:rounded-lg lg:py-1"
             >
               <CloudCheck className={`h-3.5 w-3.5 ${remoteBusy === 'verify' ? 'animate-pulse' : ''}`} />
               {remoteBusy === 'verify' ? 'Verifying...' : 'Verify Live'}
@@ -740,7 +864,7 @@ export function HistoryTab({
               type="button"
               disabled={!status.hasRemote || remoteBusy !== null}
               onClick={() => void handleFetch()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#30363d] bg-[#21262d] px-3 py-2 text-xs font-medium text-[#e6edf3] hover:bg-[#30363d] disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#30363d] bg-[#21262d] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] hover:bg-[#30363d] disabled:opacity-45 lg:rounded-lg lg:py-1"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${remoteBusy === 'fetch' ? 'animate-spin' : ''}`} />
               Fetch
@@ -751,7 +875,7 @@ export function HistoryTab({
                 type="button"
                 disabled={remoteBusy !== null}
                 onClick={() => void handlePull()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-45"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-45 lg:rounded-lg lg:py-1"
               >
                 <ArrowDownToLine className="h-3.5 w-3.5" />
                 Pull ({status.behind})
@@ -763,7 +887,7 @@ export function HistoryTab({
                 type="button"
                 disabled={remoteBusy !== null}
                 onClick={() => setConfirmPush(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-45"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-45 lg:rounded-lg lg:py-1"
               >
                 <ArrowUpFromLine className="h-3.5 w-3.5" />
                 Push {status.ahead > 0 ? `(${status.ahead})` : ''}
@@ -773,7 +897,7 @@ export function HistoryTab({
         </div>
 
         {verifyResult && (
-          <div className={`mt-3 rounded-xl border p-3 text-xs ${verifyVerdictStyle(verifyResult.verdict)}`}>
+          <div className={`mt-2 rounded-xl border p-2.5 text-xs ${verifyVerdictStyle(verifyResult.verdict)}`}>
             <div className="flex items-start gap-2">
               {verifyResult.verdict === 'synced' ? (
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
@@ -782,20 +906,38 @@ export function HistoryTab({
               )}
               <div className="min-w-0 flex-1">
                 <p className="font-medium">{verifyResult.message}</p>
-                <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[11px] opacity-85">
+                <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[11px] opacity-85">
                   <span>HEAD: {verifyResult.localHeadSha?.slice(0, 7) ?? 'none'}</span>
                   <span>Server: {verifyResult.remoteLiveSha?.slice(0, 7) ?? 'missing'}</span>
                   <span>Checked: {new Date(verifyResult.checkedAt).toLocaleTimeString()}</span>
                 </div>
               </div>
+              <button
+                type="button"
+                aria-label="Dismiss verification result"
+                onClick={() => setVerifyResult(null)}
+                className="rounded-md p-0.5 opacity-75 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
         )}
 
         {remoteFeedback && (
-          <p className="mt-2.5 rounded-lg bg-[#0d1117] px-3 py-2 font-mono text-[11px] text-[#8b949e]">
-            {remoteFeedback}
-          </p>
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-[#0d1117] px-3 py-1.5 font-mono text-[11px] text-[#8b949e]">
+            <p className="min-w-0 flex-1 truncate" title={remoteFeedback}>
+              {remoteFeedback}
+            </p>
+            <button
+              type="button"
+              aria-label="Dismiss remote output"
+              onClick={() => setRemoteFeedback(null)}
+              className="shrink-0 rounded p-0.5 text-[#6e7681] hover:text-[#e6edf3]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
         )}
       </div>
 
@@ -825,13 +967,15 @@ export function HistoryTab({
         </div>
       )}
 
-      {/* Desktop: fixed-height split with independent scroll panes (commits left, detail right) */}
-      <div className="grid grid-cols-1 gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[400px_1fr] lg:grid-rows-1 lg:overflow-hidden">
-        {/* Commit List */}
+      {/* Desktop: GitHub Desktop 3-pane workspace with independent scrollbars for commits, changed files, and code diff */}
+      <div className="grid grid-cols-1 gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[245px_minmax(0,1fr)] lg:grid-rows-1 lg:gap-0 lg:overflow-hidden lg:rounded-xl lg:border lg:border-[#30363d] lg:bg-[#0d1117] xl:grid-cols-[270px_minmax(0,1fr)] 2xl:grid-cols-[310px_minmax(0,1fr)]">
+        {/* Pane 1: Commit List */}
         <div
-          className={`pane-scroll space-y-3 ${selectedCommitSha ? 'hidden lg:block' : 'block'} lg:min-h-0 lg:overflow-y-auto lg:pr-1`}
+          className={`${
+            selectedCommitSha ? 'hidden lg:flex' : 'flex'
+          } min-h-0 flex-col lg:border-r lg:border-[#30363d] lg:bg-[#161b22]/45`}
         >
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 pb-3 lg:border-b lg:border-[#30363d] lg:bg-[#161b22] lg:px-2.5 lg:py-2">
             {(
               [
                 ['all', `All (${counts.all})`],
@@ -846,10 +990,10 @@ export function HistoryTab({
                 key={key}
                 type="button"
                 onClick={() => setFilter(key)}
-                className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                className={`rounded-full px-3 py-1.5 text-xs font-medium transition lg:px-2.5 lg:py-1 lg:text-[11px] ${
                   filter === key
                     ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
-                    : 'bg-[#161b22] text-[#8b949e] hover:text-[#e6edf3]'
+                    : 'bg-[#161b22] text-[#8b949e] hover:text-[#e6edf3] lg:bg-[#21262d]/80'
                 }`}
               >
                 {label}
@@ -857,81 +1001,90 @@ export function HistoryTab({
             ))}
           </div>
 
-          {loading && commits.length === 0 ? (
-            <div className="rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center text-sm text-[#8b949e]">
-              Loading commit history...
-            </div>
-          ) : filteredCommits.length === 0 ? (
-            <div className="rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center text-sm text-[#8b949e]">
-              No commits matching this filter.
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {filteredCommits.map((commit) => {
-                const isSelected = commit.sha === selectedCommitSha;
-                return (
-                  <button
-                    key={commit.sha}
-                    type="button"
-                    onClick={() => setSelectedCommitSha(commit.sha)}
-                    className={`w-full rounded-2xl border p-3.5 text-left transition ${
-                      isSelected
-                        ? 'border-sky-500/60 bg-sky-500/10'
-                        : 'border-[#30363d] bg-[#161b22] hover:border-[#484f58]'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                          <PushStateBadge
-                            state={commit.pushState}
-                            remoteRef={commit.pushedToRefs[0]}
-                          />
-                          <CommitTypeBadge subject={commit.subject} />
-                          <span className="font-mono text-[11px] text-[#6e7681]">
-                            {commit.shortSha}
-                          </span>
+          <div
+            ref={commitsPaneRef}
+            className="pane-scroll min-h-0 flex-1 lg:overflow-y-auto"
+          >
+            {loading && commits.length === 0 ? (
+              <div className="rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center text-sm text-[#8b949e] lg:m-3">
+                Loading commit history...
+              </div>
+            ) : filteredCommits.length === 0 ? (
+              <div className="rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center text-sm text-[#8b949e] lg:m-3">
+                No commits matching this filter.
+              </div>
+            ) : (
+              <div className="space-y-2 lg:space-y-0">
+                {filteredCommits.map((commit) => {
+                  const isSelected = commit.sha === selectedCommitSha;
+                  return (
+                    <button
+                      key={commit.sha}
+                      type="button"
+                      aria-current={isSelected ? 'true' : undefined}
+                      onClick={() => setSelectedCommitSha(commit.sha)}
+                      className={`w-full rounded-2xl border p-3.5 text-left transition lg:rounded-none lg:border-0 lg:border-b lg:border-[#30363d]/70 lg:px-3.5 lg:py-2.5 ${
+                        isSelected
+                          ? 'border-sky-500/60 bg-sky-500/10 lg:bg-[#1f6feb]/15 lg:shadow-[inset_3px_0_0_#38bdf8]'
+                          : 'border-[#30363d] bg-[#161b22] hover:border-[#484f58] lg:bg-transparent lg:hover:bg-[#161b22]/80'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                            <PushStateBadge
+                              state={commit.pushState}
+                              remoteRef={commit.pushedToRefs[0]}
+                            />
+                            <CommitTypeBadge subject={commit.subject} />
+                            <span className="font-mono text-[11px] text-[#6e7681]">
+                              {commit.shortSha}
+                            </span>
+                          </div>
+                          <div className="line-clamp-2 text-sm font-medium text-[#e6edf3] lg:text-[13px]">
+                            {commit.subject}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#8b949e]">
+                            <span>{commit.authorName}</span>
+                            <span>·</span>
+                            <span>{commit.relativeDate}</span>
+                          </div>
                         </div>
-                        <div className="line-clamp-2 text-sm font-medium text-[#e6edf3]">
-                          {commit.subject}
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[#8b949e]">
-                          <span>{commit.authorName}</span>
-                          <span>·</span>
-                          <span>{commit.relativeDate}</span>
-                        </div>
+                        <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-[#484f58] lg:hidden" />
                       </div>
-                      <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-[#484f58] lg:hidden" />
-                    </div>
-                  </button>
-                );
-              })}
+                    </button>
+                  );
+                })}
 
-              {hasMore && (
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void loadCommits(commits.length, true)}
-                  className="w-full rounded-xl border border-[#30363d] bg-[#161b22] py-2.5 text-xs font-medium text-[#e6edf3] hover:bg-[#21262d]"
-                >
-                  {loading ? 'Loading...' : 'Load older commits'}
-                </button>
-              )}
-            </div>
-          )}
+                {hasMore && (
+                  <div className="pt-1 lg:p-2.5">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => void loadCommits(commits.length, true)}
+                      className="w-full rounded-xl border border-[#30363d] bg-[#161b22] py-2.5 text-xs font-medium text-[#e6edf3] hover:bg-[#21262d]"
+                    >
+                      {loading ? 'Loading...' : 'Load older commits'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Commit Detail + Inline/Drilldown Diff Viewer Pane */}
+        {/* Right Area: Commit Header + Side-by-Side Changed Files & Code Changes Diff */}
         <div
-          ref={detailPaneRef}
-          className={`pane-scroll min-w-0 space-y-4 ${selectedCommitSha ? 'block' : 'hidden lg:block'} lg:min-h-0 lg:overflow-y-auto lg:pr-1`}
+          className={`min-h-0 min-w-0 flex-col ${
+            selectedCommitSha ? 'flex' : 'hidden lg:flex'
+          } lg:overflow-hidden lg:bg-[#0d1117]`}
         >
           {!selectedCommitSha ? (
-            <div className="hidden min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-[#30363d] bg-[#161b22]/50 p-8 text-center lg:flex">
+            <div className="hidden flex-1 flex-col items-center justify-center p-8 text-center lg:flex">
               <GitCommitHorizontal className="h-10 w-10 text-[#484f58]" />
               <h3 className="mt-3 text-sm font-medium text-[#e6edf3]">Select a commit</h3>
               <p className="mt-1 max-w-xs text-xs text-[#8b949e]">
-                Inspect pushed or local unpushed commits and tap any file to view its mobile-friendly diff.
+                Inspect pushed or local unpushed commits, browse changed files, and view code diffs side by side.
               </p>
             </div>
           ) : (
@@ -948,7 +1101,7 @@ export function HistoryTab({
               diffPreferences={diffPreferences}
               isDesktop={isDesktop}
               onBackToCommits={() => {
-                pendingScrollRef.current = null;
+                pendingFileRevealRef.current = null;
                 setSelectedCommitSha(null);
                 setSelectedFilePath(null);
                 setDiff(null);
@@ -960,6 +1113,8 @@ export function HistoryTab({
               onChangePreferences={setDiffPreferences}
               onRequestUncommit={setUncommitSha}
               registerFileButtonRef={registerFileButtonRef}
+              filesPaneRef={filesPaneRef}
+              diffPaneRef={diffPaneRef}
             />
           )}
         </div>
