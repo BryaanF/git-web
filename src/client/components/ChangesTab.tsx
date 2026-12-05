@@ -468,8 +468,8 @@ export function ChangesTab({
               <CheckCircle2 className="mx-auto h-9 w-9 text-emerald-400/80" />
               <h3 className="mt-2.5 text-sm font-semibold text-[#e6edf3]">Working tree clean</h3>
               <p className="mt-1 text-xs text-[#8b949e]">
-                No unstaged, untracked, or staged changes. Check History to verify pushed commits or
-                uncommit a mistake.
+                No unstaged or staged changes. Check History to verify pushed commits or uncommit a
+                mistake.
               </p>
             </div>
           ) : (
@@ -520,7 +520,7 @@ export function ChangesTab({
                     <div className="flex items-center gap-2">
                       <span className="h-2 w-2 rounded-full bg-amber-400" />
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-                        Unstaged &amp; Untracked ({status.unstaged.length})
+                        Unstaged Changes ({status.unstaged.length})
                       </h3>
                     </div>
                     {status.unstaged.length > 0 && (
@@ -535,7 +535,7 @@ export function ChangesTab({
                     )}
                   </div>
                   {status.unstaged.length === 0 ? (
-                    <p className="py-2 text-xs text-[#6e7681]">No unstaged or untracked files.</p>
+                    <p className="py-2 text-xs text-[#6e7681]">No unstaged changes.</p>
                   ) : (
                     <div className="space-y-1.5">{status.unstaged.map(renderFileRow)}</div>
                   )}
@@ -822,7 +822,7 @@ export function ChangesTab({
               )}
             </p>
             <p className="mt-1.5 text-[11px] text-[#6e7681]">
-              Untracked and newly added files are kept unless you opt in below.
+              New files that were never committed are kept unless you opt in below.
             </p>
 
             {newlyAddedCount > 0 && (
@@ -835,8 +835,8 @@ export function ChangesTab({
                 />
                 <span>
                   Also delete{' '}
-                  <strong className="text-rose-300">{newlyAddedCount} untracked/new file(s)</strong>{' '}
-                  that were never committed.
+                  <strong className="text-rose-300">{newlyAddedCount} new file(s)</strong> that were
+                  never committed.
                 </span>
               </label>
             )}

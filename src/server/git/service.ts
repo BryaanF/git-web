@@ -1,7 +1,9 @@
+import type { Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
   BranchItem,
+  ChangeSection,
   CommitDetail,
   CommitHistoryResponse,
   CommitPushState,
@@ -11,22 +13,59 @@ import type {
   FileChangeStatus,
   RemoteVerifyResult,
   RepoEntry,
+  RepoFileContent,
   RepoStatusSummary,
+  RepoTreeFile,
+  RepoTreeLastCommit,
+  RepoTreeResponse,
   UncommitMode,
   UncommitPreview,
   UncommitResult,
 } from '../../shared/types.ts';
+import { TtlCache } from './cache.ts';
 import {
   buildUntrackedUnifiedPatch,
   inferLanguageFromPath,
+  mapXYCodeToStatus,
   parseCommitFilesOutput,
-  parseStatusPorcelainV2Z,
   parseUnifiedPatch,
 } from './parsers.ts';
 import { GitCommandError, runGit, runGitBinaryWithInput } from './runner.ts';
+import { readGitStatus } from './status.ts';
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_CONTENT_BYTES = 180 * 1024;
+const MAX_CACHED_FILE_BYTES = 256 * 1024;
+
+interface CachedRepoFile {
+  signature: string;
+  value: RepoFileContent;
+}
+
+interface TreeStatusAccumulator {
+  staged?: FileChangeStatus;
+  unstaged?: FileChangeStatus;
+  isUntracked?: boolean;
+  conflicted?: boolean;
+}
+
+interface LastCommitChange {
+  status: FileChangeStatus;
+  oldPath?: string;
+}
+
+const repoTreeCache = new TtlCache<string, RepoTreeResponse>(10, 2000);
+const repoFileCache = new TtlCache<string, CachedRepoFile>(100, 30_000);
+
+/**
+ * Drops cached code-tab artifacts for one repository. Mutations call this
+ * directly, and the SSE watcher calls it for external editor changes.
+ */
+export function invalidateRepoCodeCache(repoPath: string): void {
+  repoTreeCache.delete(repoPath);
+  const prefix = `${repoPath}\0`;
+  repoFileCache.deleteWhere((key) => key.startsWith(prefix));
+}
 
 export function assertSafeRepoPath(repoRoot: string, filePath: string): string {
   if (!filePath || /[\0\r\n]/.test(filePath)) {
@@ -223,13 +262,7 @@ async function readLocalRemoteNamesFast(repoPath: string): Promise<string[] | nu
 }
 
 export async function getRepoStatus(repo: RepoEntry): Promise<RepoStatusSummary> {
-  const statusRes = await runGit(
-    repo.path,
-    ['status', '--porcelain=v2', '--branch', '-z'],
-    { readOnly: true },
-  );
-
-  const parsed = parseStatusPorcelainV2Z(statusRes.stdout);
+  const parsed = await readGitStatus(repo.path);
   let hasRemote = Boolean(parsed.upstream);
   let remoteName = parsed.upstream ? parsed.upstream.split('/')[0] : null;
 
@@ -261,6 +294,294 @@ export async function getRepoStatus(repo: RepoEntry): Promise<RepoStatusSummary>
     conflicted: parsed.conflicted,
     lastRefreshedAt: new Date().toISOString(),
   };
+}
+
+function countTextLines(text: string): number {
+  if (!text) return 0;
+  const normalized = text.replace(/\r\n/g, '\n');
+  return (normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized).split('\n').length;
+}
+
+async function readLastCommitMeta(repoPath: string): Promise<RepoTreeLastCommit | null> {
+  const res = await runGit(
+    repoPath,
+    ['log', '-1', '--format=%H%x1f%s%x1f%aI', 'HEAD'],
+    { allowNonZeroExit: true, readOnly: true },
+  );
+  if (res.exitCode !== 0 || !res.stdout.trim()) return null;
+
+  const parts = res.stdout.trim().split('\x1f');
+  const sha = parts[0]?.trim();
+  if (!sha) return null;
+  const authoredAt = parts.length > 2 ? parts[parts.length - 1] : '';
+  const subject = parts.length > 2 ? parts.slice(1, -1).join('\x1f') : (parts[1] ?? '');
+  return {
+    sha,
+    shortSha: sha.slice(0, 7),
+    subject,
+    authoredAt,
+  };
+}
+
+async function readLastCommitChanges(repoPath: string): Promise<Map<string, LastCommitChange>> {
+  const changes = new Map<string, LastCommitChange>();
+  const res = await runGit(
+    repoPath,
+    ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', '--root', 'HEAD'],
+    { allowNonZeroExit: true, readOnly: true },
+  );
+  if (res.exitCode !== 0) return changes;
+
+  for (const line of res.stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split('\t');
+    const code = parts[0]?.[0] ?? 'M';
+    if ((code === 'R' || code === 'C') && parts.length >= 3) {
+      changes.set(parts[2], { status: mapXYCodeToStatus(code), oldPath: parts[1] });
+    } else if (parts.length >= 2) {
+      changes.set(parts[1], { status: mapXYCodeToStatus(code) });
+    }
+  }
+  return changes;
+}
+
+function resolveTreeFileState(info: TreeStatusAccumulator | undefined): {
+  status: RepoTreeFile['status'];
+  section?: ChangeSection;
+  stagedStatus?: FileChangeStatus;
+  unstagedStatus?: FileChangeStatus;
+  isUntracked?: boolean;
+} {
+  if (!info) return { status: 'unchanged' };
+
+  const stagedStatus = info.staged;
+  const unstagedStatus = info.unstaged;
+  const isUntracked = Boolean(info.isUntracked);
+
+  if (info.conflicted) {
+    return {
+      status: 'conflicted',
+      section: 'conflicted',
+      stagedStatus,
+      unstagedStatus,
+      isUntracked,
+    };
+  }
+
+  let status: RepoTreeFile['status'] = 'unchanged';
+  if (isUntracked) {
+    status = 'untracked';
+  } else if (stagedStatus === 'added' || stagedStatus === 'copied') {
+    status = stagedStatus;
+  } else if (unstagedStatus) {
+    status = unstagedStatus;
+  } else if (stagedStatus) {
+    status = stagedStatus;
+  }
+
+  let section: ChangeSection | undefined;
+  if (isUntracked || unstagedStatus) {
+    section = 'unstaged';
+  } else if (stagedStatus) {
+    section = 'staged';
+  }
+
+  return { status, section, stagedStatus, unstagedStatus, isUntracked };
+}
+
+/**
+ * Flat, file-level repository tree used by the Code tab. It combines indexed
+ * files, untracked files, working-tree statuses, and the files changed by HEAD
+ * so the UI can mark unchanged/modified/new/last-commit rows in one pass.
+ */
+export async function getRepoTree(repo: RepoEntry): Promise<RepoTreeResponse> {
+  const cached = repoTreeCache.get(repo.path);
+  if (cached) return cached;
+
+  const [parsed, filesRes, lastCommit, lastCommitChanges] = await Promise.all([
+    readGitStatus(repo.path),
+    runGit(repo.path, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+      readOnly: true,
+    }),
+    readLastCommitMeta(repo.path),
+    readLastCommitChanges(repo.path),
+  ]);
+
+  const statusByPath = new Map<string, TreeStatusAccumulator>();
+  const statusEntry = (filePath: string): TreeStatusAccumulator => {
+    let info = statusByPath.get(filePath);
+    if (!info) {
+      info = {};
+      statusByPath.set(filePath, info);
+    }
+    return info;
+  };
+
+  for (const file of parsed.staged) {
+    statusEntry(file.path).staged = file.status;
+  }
+  for (const file of parsed.unstaged) {
+    const info = statusEntry(file.path);
+    info.unstaged = file.status;
+    info.isUntracked = Boolean(file.isUntracked);
+  }
+  for (const file of parsed.conflicted) {
+    statusEntry(file.path).conflicted = true;
+  }
+
+  const pathSet = new Set(filesRes.stdout.split('\0').filter(Boolean));
+  for (const filePath of statusByPath.keys()) {
+    pathSet.add(filePath);
+  }
+
+  const files: RepoTreeFile[] = [...pathSet]
+    .sort((a, b) => a.localeCompare(b))
+    .map((filePath) => {
+      const state = resolveTreeFileState(statusByPath.get(filePath));
+      const last = lastCommitChanges.get(filePath);
+      return {
+        path: filePath,
+        ...state,
+        ...(last
+          ? { lastCommitStatus: last.status, lastCommitOldPath: last.oldPath }
+          : {}),
+      };
+    });
+
+  const response: RepoTreeResponse = {
+    repoId: repo.id,
+    branch: parsed.branch,
+    headSha: parsed.headSha,
+    upstream: parsed.upstream,
+    lastCommit,
+    files,
+    generatedAt: new Date().toISOString(),
+  };
+  repoTreeCache.set(repo.path, response);
+  return response;
+}
+
+/**
+ * Reads one file for the Code tab. Content is cached against the file's
+ * mtime/size, with index/HEAD fallback for deleted files.
+ */
+export async function getRepoFileContent(
+  repoPath: string,
+  filePath: string,
+): Promise<RepoFileContent> {
+  assertSafeRepoPath(repoPath, filePath);
+  const gitPath = toGitSlashPath(filePath);
+  const lang = inferLanguageFromPath(gitPath);
+  const cacheKey = `${repoPath}\0${gitPath}`;
+
+  const absPath = await assertSafeWorktreeTarget(repoPath, gitPath);
+  let stat: Stats | null = null;
+  try {
+    stat = await fs.stat(absPath);
+  } catch {
+    stat = null;
+  }
+
+  const signature = stat?.isFile()
+    ? `${stat.mtimeMs}:${stat.size}`
+    : stat?.isDirectory()
+      ? 'directory'
+      : 'missing';
+
+  const cached = repoFileCache.get(cacheKey);
+  if (cached && cached.signature === signature) {
+    return cached.value;
+  }
+
+  let result: RepoFileContent;
+
+  if (stat?.isFile()) {
+    if (stat.size > MAX_READ_BYTES) {
+      result = {
+        path: gitPath,
+        lang,
+        isBinary: false,
+        isTooLarge: true,
+        lineCount: 0,
+        byteSize: stat.size,
+        source: 'worktree',
+        note: 'File exceeds the 512 KB code preview limit.',
+      };
+    } else {
+      const buffer = await fs.readFile(absPath);
+      if (looksBinary(buffer)) {
+        result = {
+          path: gitPath,
+          lang,
+          isBinary: true,
+          isTooLarge: false,
+          lineCount: 0,
+          byteSize: buffer.length,
+          source: 'worktree',
+          note: 'Binary file preview unavailable.',
+        };
+      } else {
+        const content = buffer.toString('utf8');
+        result = {
+          path: gitPath,
+          content,
+          lang,
+          isBinary: false,
+          isTooLarge: false,
+          lineCount: countTextLines(content),
+          byteSize: buffer.length,
+          source: 'worktree',
+        };
+      }
+    }
+  } else {
+    const [indexBlob, headBlob] = await readGitBlobsBatch(repoPath, [
+      `:${gitPath}`,
+      `HEAD:${gitPath}`,
+    ]);
+    const content = indexBlob ?? headBlob;
+    if (content !== undefined) {
+      const source: RepoFileContent['source'] = indexBlob !== undefined ? 'index' : 'head';
+      result = {
+        path: gitPath,
+        content,
+        lang,
+        isBinary: false,
+        isTooLarge: false,
+        lineCount: countTextLines(content),
+        byteSize: Buffer.byteLength(content, 'utf8'),
+        source,
+        note:
+          source === 'index'
+            ? 'File is not in the working tree; showing indexed content.'
+            : 'File is not in the working tree or index; showing HEAD content.',
+      };
+    } else {
+      result = {
+        path: gitPath,
+        lang,
+        isBinary: false,
+        isTooLarge: false,
+        lineCount: 0,
+        byteSize: 0,
+        source: 'missing',
+        note: 'File is not available in the working tree, index, or HEAD.',
+      };
+    }
+  }
+
+  if (
+    result.source === 'missing' ||
+    result.isTooLarge ||
+    result.byteSize <= MAX_CACHED_FILE_BYTES
+  ) {
+    repoFileCache.set(
+      cacheKey,
+      { signature, value: result },
+      result.source === 'missing' ? 1500 : 30_000,
+    );
+  }
+  return result;
 }
 
 function buildUntrackedDiffPayload(
@@ -534,12 +855,7 @@ export async function getCommitHistory(
 
   // Fallback for detached HEAD or unborn repo where no refs/heads/* matches *(HEAD)
   if (!headSha && logRes.exitCode === 0 && logRes.stdout.trim()) {
-    const statusRes = await runGit(
-      repoPath,
-      ['status', '--porcelain=v2', '--branch', '--untracked-files=no', '-z'],
-      { readOnly: true },
-    );
-    const parsedStatus = parseStatusPorcelainV2Z(statusRes.stdout);
+    const parsedStatus = await readGitStatus(repoPath, 'branch');
     branch = parsedStatus.branch;
     headSha = parsedStatus.headSha;
     upstream = parsedStatus.upstream;
@@ -661,15 +977,14 @@ export async function getCommitDetail(repoPath: string, sha: string): Promise<Co
 
   const prettyFormat = `%H${COMMIT_FIELD_SEP}%an${COMMIT_FIELD_SEP}%ae${COMMIT_FIELD_SEP}%aI${COMMIT_FIELD_SEP}%P${COMMIT_FIELD_SEP}%D${COMMIT_FIELD_SEP}%s${COMMIT_FIELD_SEP}%b${COMMIT_RECORD_SEP}`;
 
-  const [metaRes, numstatRes, nameStatusRes, statusRes, remoteContainsRes] = await Promise.all([
+  const [metaRes, numstatRes, nameStatusRes, status, remoteContainsRes] = await Promise.all([
     runGit(repoPath, ['show', '--no-patch', `--format=${prettyFormat}`, sha]),
     runGit(repoPath, ['diff-tree', '--no-commit-id', '--numstat', '-r', '-M', '--root', sha]),
     runGit(repoPath, ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', '--root', sha]),
-    runGit(repoPath, ['status', '--porcelain=v2', '--branch', '-z'], { readOnly: true }),
+    readGitStatus(repoPath, 'branch'),
     runGit(repoPath, ['branch', '-r', '--contains', sha], { allowNonZeroExit: true, readOnly: true }),
   ]);
 
-  const status = parseStatusPorcelainV2Z(statusRes.stdout);
   const remoteRefsContaining = remoteContainsRes.exitCode === 0
     ? remoteContainsRes.stdout
         .split(/\r?\n/)
@@ -767,8 +1082,7 @@ export async function getCommitFileDiff(
  */
 export async function verifyRemoteSync(repoPath: string): Promise<RemoteVerifyResult> {
   const checkedAt = new Date().toISOString();
-  const statusRes = await runGit(repoPath, ['status', '--porcelain=v2', '--branch', '-z'], { readOnly: true });
-  const status = parseStatusPorcelainV2Z(statusRes.stdout);
+  const status = await readGitStatus(repoPath, 'branch');
 
   const remotesRes = await runGit(repoPath, ['remote'], { readOnly: true });
   const remotes = remotesRes.stdout
@@ -963,6 +1277,7 @@ export async function verifyRemoteSync(repoPath: string): Promise<RemoteVerifyRe
 export async function stageFiles(repoPath: string, paths?: string[]): Promise<void> {
   if (!paths || paths.length === 0) {
     await runGit(repoPath, ['add', '-A']);
+    invalidateRepoCodeCache(repoPath);
     return;
   }
   const safePaths = paths.map((p) => {
@@ -970,6 +1285,7 @@ export async function stageFiles(repoPath: string, paths?: string[]): Promise<vo
     return toGitSlashPath(p);
   });
   await runGit(repoPath, ['add', '--', ...safePaths]);
+  invalidateRepoCodeCache(repoPath);
 }
 
 export async function unstageFiles(repoPath: string, paths?: string[]): Promise<void> {
@@ -982,6 +1298,7 @@ export async function unstageFiles(repoPath: string, paths?: string[]): Promise<
     } else {
       await runGit(repoPath, ['rm', '-r', '--cached', '--ignore-unmatch', '.']);
     }
+    invalidateRepoCodeCache(repoPath);
     return;
   }
 
@@ -995,6 +1312,7 @@ export async function unstageFiles(repoPath: string, paths?: string[]): Promise<
   } else {
     await runGit(repoPath, ['rm', '--cached', '--ignore-unmatch', '--', ...safePaths]);
   }
+  invalidateRepoCodeCache(repoPath);
 }
 
 function normalizeGitRelativePath(filePath: string): string {
@@ -1056,12 +1374,7 @@ export async function discardChanges(
     requested.add(normalized);
   }
 
-  const statusRes = await runGit(
-    repoPath,
-    ['status', '--porcelain=v2', '--branch', '-z'],
-    { readOnly: true },
-  );
-  const status = parseStatusPorcelainV2Z(statusRes.stdout);
+  const status = await readGitStatus(repoPath);
 
   const conflicted = new Set(
     status.conflicted.map((file) => normalizeGitRelativePath(file.path)),
@@ -1158,6 +1471,7 @@ export async function discardChanges(
     untrackedDeleted.push(target);
   }
 
+  invalidateRepoCodeCache(repoPath);
   return {
     discarded: uniqueSorted(checkoutTargets),
     untrackedDeleted,
@@ -1179,6 +1493,7 @@ export async function createCommit(repoPath: string, summary: string, descriptio
   }
   await runGit(repoPath, args);
   const headRes = await runGit(repoPath, ['rev-parse', 'HEAD']);
+  invalidateRepoCodeCache(repoPath);
   return { sha: headRes.stdout.trim() };
 }
 
@@ -1330,6 +1645,7 @@ export async function uncommitCommit(
     readOnly: true,
   });
   const newHeadSha = newHeadRes.exitCode === 0 ? newHeadRes.stdout.trim() : null;
+  invalidateRepoCodeCache(repoPath);
 
   return {
     sha: preview.sha,
@@ -1351,6 +1667,7 @@ export async function fetchRemote(repoPath: string): Promise<{ output: string }>
 
 export async function pullBranch(repoPath: string): Promise<{ output: string }> {
   const res = await runGit(repoPath, ['pull', '--ff-only'], { timeoutMs: 30_000 });
+  invalidateRepoCodeCache(repoPath);
   return { output: (res.stdout + '\n' + res.stderr).trim() || 'Branch updated.' };
 }
 
@@ -1434,6 +1751,7 @@ export async function checkoutBranch(repoPath: string, branchName: string, creat
     } else {
       await runGit(repoPath, ['checkout', cleanName]);
     }
+    invalidateRepoCodeCache(repoPath);
   } catch (err) {
     if (err instanceof GitCommandError) {
       throw new Error(err.stderr.trim() || err.message);

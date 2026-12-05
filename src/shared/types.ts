@@ -62,6 +62,48 @@ export interface DiffPayload {
   note?: string;
 }
 
+export type RepoTreeFileStatus = FileChangeStatus | 'unchanged';
+
+export interface RepoTreeFile {
+  path: string;
+  status: RepoTreeFileStatus;
+  section?: ChangeSection;
+  stagedStatus?: FileChangeStatus;
+  unstagedStatus?: FileChangeStatus;
+  isUntracked?: boolean;
+  lastCommitStatus?: FileChangeStatus;
+  lastCommitOldPath?: string;
+}
+
+export interface RepoTreeLastCommit {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  authoredAt: string;
+}
+
+export interface RepoTreeResponse {
+  repoId: string;
+  branch: string;
+  headSha: string | null;
+  upstream: string | null;
+  lastCommit: RepoTreeLastCommit | null;
+  files: RepoTreeFile[];
+  generatedAt: string;
+}
+
+export interface RepoFileContent {
+  path: string;
+  content?: string;
+  lang: string;
+  isBinary: boolean;
+  isTooLarge: boolean;
+  lineCount: number;
+  byteSize: number;
+  source: 'worktree' | 'index' | 'head' | 'missing';
+  note?: string;
+}
+
 export interface DiscardResult {
   discarded: string[];
   untrackedDeleted: string[];

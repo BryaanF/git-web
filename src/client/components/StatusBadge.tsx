@@ -2,7 +2,7 @@ import { parseCommitSubject, type CommitType } from '../../shared/commit-standar
 import type { CommitPushState, FileChangeStatus } from '../../shared/types.ts';
 
 const FILE_STATUS_CONFIG: Record<
-  FileChangeStatus,
+  Exclude<FileChangeStatus, 'untracked'>,
   { code: string; label: string; badgeClass: string }
 > = {
   modified: {
@@ -30,11 +30,6 @@ const FILE_STATUS_CONFIG: Record<
     label: 'Copied',
     badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
   },
-  untracked: {
-    code: '?',
-    label: 'Untracked',
-    badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
-  },
   conflicted: {
     code: 'U',
     label: 'Conflict',
@@ -54,9 +49,17 @@ export function FileStatusBadge({
   status: FileChangeStatus;
   showLabel?: boolean;
 }) {
-  const cfg = FILE_STATUS_CONFIG[status] ?? FILE_STATUS_CONFIG.modified;
+  // GitHub Desktop presents a new worktree file as "Added" (green +) even
+  // before it is staged. Keep `untracked` in the data model for diff/stage/
+  // discard decisions, but use the same user-facing label as staged additions.
+  const displayStatus = status === 'untracked' ? 'added' : status;
+  const cfg = FILE_STATUS_CONFIG[displayStatus] ?? FILE_STATUS_CONFIG.modified;
+  const title =
+    status === 'untracked' ? 'New file (untracked until staged)' : undefined;
+
   return (
     <span
+      title={title}
       className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${cfg.badgeClass}`}
     >
       <span>{cfg.code}</span>

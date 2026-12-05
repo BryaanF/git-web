@@ -291,7 +291,7 @@ export function MobileDiffViewer({
         </h3>
         <p className="mt-1 max-w-xs text-xs text-[#8b949e]">
           {emptyDescription ??
-            'Choose an unstaged, untracked, staged, or committed file from the list to view syntax-highlighted changes.'}
+            'Choose an unstaged, staged, or committed file from the list to view syntax-highlighted changes.'}
         </p>
       </div>
     );

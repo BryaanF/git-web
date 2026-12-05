@@ -15,6 +15,7 @@
 - **Single-Port Production & Coordinated Dev Runner**: Production (`npm start`) serves `/api/*` and `dist/client` from one unprivileged port (`7745` default). Dev (`npm run dev`) coordinates `--watch` backend and Vite HMR (`5173` default) with dynamic conflict-free port resolution.
 - **Native Git CLI Engine**: Shells out via `execFile('git', ..., { shell: false })` with `-c core.quotepath=false` and bounded per-repo concurrency (`MAX_CONCURRENT_PER_REPO = 4`).
 - **Mobile-First Diff UI**: React 19 + Tailwind CSS v4 + `@git-diff-view/react` defaulting to `Unified` + word-wrap on mobile (`Split` available on desktop).
+- **Code Tab**: VS Code-style collapsible folder explorer with search and All/Changed/Added filters. Changed/added working-tree files receive colored names + M/A marks; unchanged files stay default, and ancestor folders show a subtle dot/count summary instead of file-like badges. Source preview plus working/last-commit diff views. Tree and file reads are cached server-side (bounded TTL) and client-side; folders/search results render in bounded chunks so large repos stay responsive.
 
 ---
 
@@ -101,11 +102,15 @@ git-web/
 │   │   └── git/
 │   │       ├── runner.ts             # Safe `git` `execFile`/`spawn`, per-repo queue (max 4)
 │   │       ├── parsers.ts            # Porcelain v2 `-z`, unified patch, numstat parsers
-│   │       └── service.ts            # Status, batched diffs, stage, discard, commit, uncommit, ls-remote
+│   │       ├── status.ts             # Single source of truth for `git status` scope/flags
+│   │       ├── cache.ts              # Bounded TTL/LRU cache for tree & file reads
+│   │       └── service.ts            # Status, tree/file cache, diffs, stage, discard, commit, uncommit, ls-remote
 │   └── client/
 │       ├── main.tsx / index.css / api.ts / App.tsx
 │       └── components/
 │           ├── ChangesTab.tsx        # File staging, discard, 4-type commit composer, diff host
+│           ├── CodeTab.tsx           # VS Code-style explorer shell, source & diff preview
+│           ├── CodeExplorer.tsx      # Collapsible folder tree, search results, M/A markers
 │           ├── HistoryTab.tsx        # Commit history, commit-type badges, uncommit, `ls-remote` verify
 │           ├── BranchesTab.tsx       # Local/remote branch management
 │           ├── MobileDiffViewer.tsx  # `@git-diff-view/react` unified/split/raw viewer
@@ -123,7 +128,7 @@ git-web/
 
 - **Auth & System**: `GET /api/health`, `GET /api/auth/session`, `POST /api/auth/pair`, `GET /api/network`, `GET /api/fs/browse` (`?path=&nearest=1&hidden=1`)
 - **Repositories**: `GET /api/repos`, `POST /api/repos`, `DELETE /api/repos/:id`
-- **Working Tree & Commits**: `GET /api/repos/:id/status`, `GET /api/repos/:id/diff` (`?path=&section=&context=&hint=untracked`), `POST /api/repos/:id/stage|unstage|commit`, `POST /api/repos/:id/discard` (`{ path }`, `{ paths: [] }`, or `{ includeUntracked: true }` for a whole-tree discard), `GET /api/repos/:id/commits`, `GET /api/repos/:id/commits/:sha`, `GET /api/repos/:id/commits/:sha/diff`, `GET /api/repos/:id/commits/:sha/uncommit-preview`, `POST /api/repos/:id/commits/:sha/uncommit` (`{ mode: 'soft' | 'mixed', confirmPushed }`)
+- **Working Tree & Commits**: `GET /api/repos/:id/status`, `GET /api/repos/:id/tree` (flat file list + working/HEAD metadata; UI marks working M/A only), `GET /api/repos/:id/file` (`?path=`, cached source content with index/HEAD fallback), `GET /api/repos/:id/diff` (`?path=&section=&context=&hint=untracked`), `POST /api/repos/:id/stage|unstage|commit`, `POST /api/repos/:id/discard` (`{ path }`, `{ paths: [] }`, or `{ includeUntracked: true }` for a whole-tree discard), `GET /api/repos/:id/commits`, `GET /api/repos/:id/commits/:sha`, `GET /api/repos/:id/commits/:sha/diff`, `GET /api/repos/:id/commits/:sha/uncommit-preview`, `POST /api/repos/:id/commits/:sha/uncommit` (`{ mode: 'soft' | 'mixed', confirmPushed }`)
 - **Remote & Branches**: `GET /api/repos/:id/remote/verify`, `POST /api/repos/:id/remote/fetch|pull|push`, `GET /api/repos/:id/branches`, `POST /api/repos/:id/branches/checkout`, `GET /api/repos/:id/events` (SSE `connected` / `repo-changed` / `ping`)
 
 ---
@@ -138,7 +143,11 @@ git-web/
   - Resolve Vite via `path.resolve(root, 'node_modules/vite/bin/vite.js')` + `process.execPath` (`shell: false`), not `import.meta.resolve('vite/bin/vite.js')`.
   - Preserve `serveHttpsPort8443Url` alongside `serveHttpsUrl` in `ServerNetworkInfo.tailscale`.
   - Read-only `git` commands pass `{ readOnly: true }` (`GIT_OPTIONAL_LOCKS=0`) so polling never triggers SSE refresh loops; `diff` blobs use `readGitBlobsBatch` (`cat-file --batch`) and `getRepoStatus` reads `.git/config` before falling back to `git remote`.
+  - Read repository status through `readGitStatus()` in `src/server/git/status.ts`; the default `worktree` scope forces `--untracked-files=all` so Git lists every file inside a new directory instead of one `? folder/` row (which breaks per-file diffs/discards and diverges from GitHub Desktop). Use the `branch` scope for metadata-only reads (commit detail, remote verify) to skip untracked enumeration.
+  - Keep Git's `untracked` status in the data model for diff/stage/discard decisions, but present new worktree files as `Added` in the badge (GitHub Desktop parity); the tooltip still explains that they are untracked until staged.
+  - Code-tab reads use `getRepoTree` / `getRepoFileContent` and bounded `TtlCache` entries. Invalidate through `invalidateRepoCodeCache(repoPath)` after mutating Git operations, and from the SSE watcher for external edits; never cache repository content without a bounded TTL.
   - UI components reset `diffLoading` / `diffError` cleanly whenever `!selected` / `FlatFiles` empties, and client calls flow through `requestJson` in `src/client/api.ts` (which sends `X-GitDock-Request: 1` for anti-CSRF).
+  - Persist the active workspace tab in `localStorage` (`gitdock_active_tab`) with validation against `TabKey`, so a page refresh reopens the same Changes/Code/History/Branches tab.
 
 ---
 

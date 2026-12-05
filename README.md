@@ -1,9 +1,10 @@
 # GitDock Web
 
-Mobile-first web companion for GitHub Desktop workflows — inspect **unstaged**, **untracked**, **staged**, and **verified pushed** code diffs comfortably on your smartphone without touching local ports **80** or **443**. Discard uncommitted changes safely and uncommit local commits whenever a change needs another pass.
+Mobile-first web companion for GitHub Desktop workflows — inspect **whole repository source**, **unstaged**, **untracked**, **staged**, and **verified pushed** code diffs comfortably on your smartphone without touching local ports **80** or **443**. Discard uncommitted changes safely and uncommit local commits whenever a change needs another pass.
 
 ## Everyday Actions
 
+- **Browse code** in the VS Code-style Code tab: expand folders, search the full repository, filter changed/added files, spot colored M/A file marks plus subtle parent-folder change dots, and preview source or diff without leaving the workspace.
 - **Stage / unstage** individual files or everything at once, then commit with the 4-type commit composer.
 - **Discard** uncommitted changes per file (staged or unstaged) or across the whole working tree. Untracked and newly added files are only deleted after an explicit opt-in.
 - **Uncommit** local commits with a read-only preview: `soft` keeps the fixes staged, `mixed` leaves them unstaged. Root/merge/detached-HEAD commits are refused, and commits already on a remote require explicit confirmation.

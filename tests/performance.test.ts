@@ -20,7 +20,9 @@ import type {
   ChangedFile,
   CommitSummary,
   DiffPayload,
+  RepoFileContent,
   RepoStatusSummary,
+  RepoTreeResponse,
 } from '../src/shared/types.ts';
 
 interface PerfStats {
@@ -277,6 +279,40 @@ test('Backend End-to-End HTTP & Git Engine Performance: API endpoints and concur
     logMetric('http.GET /status (80 files)', statusStats, 450);
     assert.ok(statusStats.p50Ms <= 320, `status p50 ${statusStats.p50Ms.toFixed(2)}ms exceeded 320ms`);
     assert.ok(statusStats.p95Ms <= 450, `status p95 ${statusStats.p95Ms.toFixed(2)}ms exceeded 450ms`);
+
+    const treeColdStart = performance.now();
+    const coldTree = await getJson<RepoTreeResponse>(`/api/repos/${repo.id}/tree`);
+    const treeColdMs = performance.now() - treeColdStart;
+    assert.equal(coldTree.files.length, 81);
+    assert.equal(
+      coldTree.files.find((file) => file.path === 'src/fresh-untracked.ts')?.status,
+      'untracked',
+    );
+    assert.equal(
+      coldTree.files.find((file) => file.path === 'src/large-component.ts')?.status,
+      'modified',
+    );
+    console.log(
+      `[PERF] ${'http.GET /tree cold (81 files)'.padEnd(44)} | ${treeColdMs.toFixed(2)}ms (budget <=1000ms)`,
+    );
+    assert.ok(treeColdMs <= 1000, `cold tree load ${treeColdMs.toFixed(2)}ms exceeded 1000ms`);
+
+    const treeStats = await measureAsync(20, async () => {
+      const data = await getJson<RepoTreeResponse>(`/api/repos/${repo.id}/tree`);
+      assert.equal(data.files.length, 81);
+    });
+    logMetric('http.GET /tree warm (81 files)', treeStats, 200);
+    assert.ok(treeStats.p95Ms <= 200, `tree p95 ${treeStats.p95Ms.toFixed(2)}ms exceeded 200ms`);
+
+    const fileStats = await measureAsync(20, async () => {
+      const data = await getJson<RepoFileContent>(
+        `/api/repos/${repo.id}/file?path=${encodeURIComponent('src/large-component.ts')}`,
+      );
+      assert.equal(data.source, 'worktree');
+      assert.ok((data.content ?? '').includes('modified-on-mobile'));
+    });
+    logMetric('http.GET /file (large source, cached)', fileStats, 120);
+    assert.ok(fileStats.p95Ms <= 120, `file p95 ${fileStats.p95Ms.toFixed(2)}ms exceeded 120ms`);
 
     const unstagedDiffStats = await measureAsync(20, async () => {
       const data = await getJson<DiffPayload>(

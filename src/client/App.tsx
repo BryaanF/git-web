@@ -1,5 +1,6 @@
 import {
   ChevronDown,
+  FileCode2,
   FileDiff,
   FolderGit2,
   FolderSearch,
@@ -24,6 +25,9 @@ import {
 } from './api.ts';
 import { ChangesTab } from './components/ChangesTab.tsx';
 
+const CodeTab = lazy(() =>
+  import('./components/CodeTab.tsx').then((m) => ({ default: m.CodeTab })),
+);
 const HistoryTab = lazy(() =>
   import('./components/HistoryTab.tsx').then((m) => ({ default: m.HistoryTab })),
 );
@@ -40,7 +44,16 @@ const FolderBrowser = lazy(() =>
   import('./components/FolderBrowser.tsx').then((m) => ({ default: m.FolderBrowser })),
 );
 
-type TabKey = 'changes' | 'history' | 'branches';
+type TabKey = 'changes' | 'code' | 'history' | 'branches';
+
+const ACTIVE_TAB_STORAGE_KEY = 'gitdock_active_tab';
+const VALID_TABS: readonly TabKey[] = ['changes', 'code', 'history', 'branches'];
+
+function readStoredTab(): TabKey {
+  if (typeof window === 'undefined') return 'changes';
+  const stored = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+  return VALID_TABS.includes(stored as TabKey) ? (stored as TabKey) : 'changes';
+}
 
 export function App() {
   const [authNeeded, setAuthNeeded] = useState(false);
@@ -55,7 +68,7 @@ export function App() {
   const [branches, setBranches] = useState<BranchItem[]>([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
 
-  const [tab, setTab] = useState<TabKey>('changes');
+  const [tab, setTab] = useState<TabKey>(readStoredTab);
   const [refreshTick, setRefreshTick] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -69,6 +82,10 @@ export function App() {
   const [quickRepoPath, setQuickRepoPath] = useState('');
   const [quickBrowseOpen, setQuickBrowseOpen] = useState(false);
   const sseCooldownUntilRef = useRef<number>(0);
+
+  useEffect(() => {
+    localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tab);
+  }, [tab]);
 
   const handleStatusUpdated = useCallback((nextStatus: RepoStatusSummary) => {
     sseCooldownUntilRef.current = Date.now() + 900;
@@ -277,8 +294,8 @@ export function App() {
   const workingCount = status
     ? status.unstaged.length + status.staged.length + status.conflicted.length
     : 0;
-  const isHistoryView = tab === 'history' && Boolean(status);
-  const shellWidthClass = isHistoryView ? 'max-w-[1920px]' : 'max-w-7xl';
+  const isWideView = Boolean(status) && (tab === 'history' || tab === 'code');
+  const shellWidthClass = isWideView ? 'max-w-[1920px]' : 'max-w-7xl';
 
   return (
     <div className="min-h-dvh bg-[#0d1117] text-[#e6edf3]">
@@ -286,7 +303,7 @@ export function App() {
       <header className="safe-top sticky top-0 z-30 border-b border-[#30363d] bg-[#0d1117]/95 backdrop-blur">
         <div
           className={`mx-auto flex h-[52px] ${shellWidthClass} items-center justify-between gap-2 px-3 ${
-            isHistoryView ? 'sm:px-4' : 'sm:px-5'
+            isWideView ? 'sm:px-4' : 'sm:px-5'
           }`}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -347,6 +364,18 @@ export function App() {
                     {workingCount}
                   </span>
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('code')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition ${
+                  tab === 'code'
+                    ? 'bg-[#21262d] text-white'
+                    : 'text-[#8b949e] hover:text-[#e6edf3]'
+                }`}
+              >
+                <FileCode2 className="h-3.5 w-3.5" />
+                Code
               </button>
               <button
                 type="button"
@@ -413,7 +442,7 @@ export function App() {
       {/* Main Content */}
       <main
         className={`mx-auto ${shellWidthClass} px-3 ${
-          isHistoryView ? 'pt-3 sm:px-4 lg:pt-2.5' : 'pt-4 sm:px-5'
+          isWideView ? 'pt-3 sm:px-4 lg:pt-2.5' : 'pt-4 sm:px-5'
         }`}
       >
         {error && (
@@ -503,6 +532,22 @@ export function App() {
                 onCommitted={() => setRefreshTick((t) => t + 1)}
               />
             )}
+            {tab === 'code' && (
+              <Suspense
+                fallback={
+                  <div className="rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center text-sm text-[#8b949e]">
+                    Loading repository code...
+                  </div>
+                }
+              >
+                <CodeTab
+                  key={status.repo.id}
+                  repoId={status.repo.id}
+                  status={status}
+                  refreshTick={refreshTick}
+                />
+              </Suspense>
+            )}
             {tab === 'history' && (
               <Suspense
                 fallback={
@@ -548,7 +593,7 @@ export function App() {
       {/* Mobile Bottom Navigation */}
       {status && (
         <nav className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-[#30363d] bg-[#0d1117]/95 backdrop-blur md:hidden">
-          <div className="grid grid-cols-3">
+          <div className="grid grid-cols-4">
             <button
               type="button"
               onClick={() => setTab('changes')}
@@ -565,6 +610,17 @@ export function App() {
                 )}
               </div>
               <span>Changes</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTab('code')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium ${
+                tab === 'code' ? 'text-sky-400' : 'text-[#8b949e]'
+              }`}
+            >
+              <FileCode2 className="h-5 w-5" />
+              <span>Code</span>
             </button>
 
             <button

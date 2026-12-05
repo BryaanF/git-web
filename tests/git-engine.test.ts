@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { parseStatusPorcelainV2Z, parseUnifiedPatch } from '../src/server/git/parsers.ts';
 import { runGit } from '../src/server/git/runner.ts';
+import { readGitStatus } from '../src/server/git/status.ts';
 import {
   assertSafeRepoPath,
   checkoutBranch,
@@ -13,8 +14,11 @@ import {
   getCommitDetail,
   getCommitFileDiff,
   getCommitHistory,
+  getRepoFileContent,
   getRepoStatus,
+  getRepoTree,
   getUncommitPreview,
+  invalidateRepoCodeCache,
   getWorkingFileDiff,
   pushBranch,
   stageFiles,
@@ -53,6 +57,176 @@ test('parseStatusPorcelainV2Z separates staged, unstaged, untracked, and renamed
 
   assert.equal(parsed.conflicted.length, 1);
   assert.equal(parsed.conflicted[0].path, 'conflict.txt');
+});
+
+test('readGitStatus separates file-level worktree scanning from branch-only metadata', async () => {
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-status-'));
+  const repoPath = path.join(tmpBase, 'repo');
+
+  try {
+    await fs.mkdir(repoPath, { recursive: true });
+    await runGit(repoPath, ['init', '--initial-branch=main']);
+    await fs.mkdir(path.join(repoPath, 'new', 'nested'), { recursive: true });
+    await fs.writeFile(path.join(repoPath, 'new', 'a.txt'), 'a\n', 'utf8');
+    await fs.writeFile(path.join(repoPath, 'new', 'nested', 'b.txt'), 'b\n', 'utf8');
+
+    const worktreeStatus = await readGitStatus(repoPath);
+    assert.equal(worktreeStatus.branch, 'main');
+    assert.deepEqual(
+      worktreeStatus.unstaged.map((file) => file.path).sort(),
+      ['new/a.txt', 'new/nested/b.txt'],
+    );
+
+    const branchStatus = await readGitStatus(repoPath, 'branch');
+    assert.equal(branchStatus.branch, 'main');
+    assert.deepEqual(branchStatus.unstaged, []);
+  } finally {
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('getRepoStatus expands new folders into individual untracked files', async () => {
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-nested-'));
+  const repoPath = path.join(tmpBase, 'repo');
+
+  try {
+    await fs.mkdir(repoPath, { recursive: true });
+    await runGit(repoPath, ['init', '--initial-branch=main']);
+    await runGit(repoPath, ['config', 'user.name', 'Test User']);
+    await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+
+    await fs.mkdir(path.join(repoPath, 'src', 'nested'), { recursive: true });
+    await fs.writeFile(
+      path.join(repoPath, 'src', 'nested', 'tracked.ts'),
+      'export const v = 1;\n',
+      'utf8',
+    );
+    await runGit(repoPath, ['add', '-A']);
+    await runGit(repoPath, ['commit', '-m', 'Initial commit']);
+
+    await fs.writeFile(
+      path.join(repoPath, 'src', 'nested', 'tracked.ts'),
+      'export const v = 2;\n',
+      'utf8',
+    );
+    await fs.mkdir(path.join(repoPath, 'docs', 'new'), { recursive: true });
+    await fs.writeFile(path.join(repoPath, 'docs', 'new', 'guide.md'), '# Guide\n', 'utf8');
+    await fs.writeFile(path.join(repoPath, 'docs', 'new', 'todo.md'), '- item\n', 'utf8');
+
+    const repo = {
+      id: 'nested',
+      name: 'nested',
+      path: repoPath,
+      addedAt: new Date().toISOString(),
+    };
+    const status = await getRepoStatus(repo);
+
+    assert.deepEqual(
+      status.unstaged.map((file) => file.path).sort(),
+      ['docs/new/guide.md', 'docs/new/todo.md', 'src/nested/tracked.ts'],
+    );
+    assert.ok(status.unstaged.every((file) => !file.path.endsWith('/')));
+
+    const trackedDiff = await getWorkingFileDiff(repoPath, 'src/nested/tracked.ts', 'unstaged');
+    assert.equal(trackedDiff.additions, 1);
+    assert.equal(trackedDiff.deletions, 1);
+
+    const addedDiff = await getWorkingFileDiff(
+      repoPath,
+      'docs/new/guide.md',
+      'unstaged',
+      3,
+      'untracked',
+    );
+    assert.equal(addedDiff.status, 'untracked');
+    assert.equal(addedDiff.additions, 1);
+    assert.ok(addedDiff.patch.includes('+# Guide'));
+
+    const discarded = await discardChanges(repoPath, { paths: ['docs/new/guide.md'] });
+    assert.deepEqual(discarded.untrackedDeleted, ['docs/new/guide.md']);
+
+    const afterDiscard = await getRepoStatus(repo);
+    assert.deepEqual(
+      afterDiscard.unstaged.map((file) => file.path).sort(),
+      ['docs/new/todo.md', 'src/nested/tracked.ts'],
+    );
+  } finally {
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('getRepoTree marks working-tree and last-commit files, and serves cached file content', async () => {
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-code-'));
+  const repoPath = path.join(tmpBase, 'repo');
+
+  try {
+    await fs.mkdir(repoPath, { recursive: true });
+    await runGit(repoPath, ['init', '--initial-branch=main']);
+    await runGit(repoPath, ['config', 'user.name', 'Test User']);
+    await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+    await fs.mkdir(path.join(repoPath, 'src'), { recursive: true });
+    await fs.writeFile(path.join(repoPath, 'src', 'unchanged.ts'), 'export const stable = 1;\n');
+    await fs.writeFile(path.join(repoPath, 'src', 'tracked.ts'), 'export const value = 1;\n');
+    await runGit(repoPath, ['add', '-A']);
+    await runGit(repoPath, ['commit', '-m', 'Base snapshot']);
+
+    await fs.mkdir(path.join(repoPath, 'docs'), { recursive: true });
+    await fs.writeFile(path.join(repoPath, 'docs', 'added-in-head.md'), '# Added in HEAD\n');
+    await fs.writeFile(path.join(repoPath, 'src', 'tracked.ts'), 'export const value = 2;\n');
+    await runGit(repoPath, ['add', '-A']);
+    await runGit(repoPath, ['commit', '-m', 'HEAD changes']);
+
+    await fs.writeFile(path.join(repoPath, 'src', 'tracked.ts'), 'export const value = 3;\n');
+    await fs.mkdir(path.join(repoPath, 'docs', 'new'), { recursive: true });
+    await fs.writeFile(path.join(repoPath, 'docs', 'new', 'untracked.md'), '# Fresh\n');
+
+    const repo = {
+      id: 'code',
+      name: 'code',
+      path: repoPath,
+      addedAt: new Date().toISOString(),
+    };
+    const tree = await getRepoTree(repo);
+
+    assert.equal(tree.branch, 'main');
+    assert.equal(tree.lastCommit?.subject, 'HEAD changes');
+
+    const byPath = new Map(tree.files.map((file) => [file.path, file]));
+    assert.equal(tree.files.every((file) => !file.path.endsWith('/')), true);
+    assert.deepEqual(byPath.get('src/unchanged.ts'), {
+      path: 'src/unchanged.ts',
+      status: 'unchanged',
+    });
+    assert.equal(byPath.get('src/tracked.ts')?.status, 'modified');
+    assert.equal(byPath.get('src/tracked.ts')?.section, 'unstaged');
+    assert.equal(byPath.get('src/tracked.ts')?.lastCommitStatus, 'modified');
+    assert.equal(byPath.get('docs/added-in-head.md')?.status, 'unchanged');
+    assert.equal(byPath.get('docs/added-in-head.md')?.lastCommitStatus, 'added');
+    assert.equal(byPath.get('docs/new/untracked.md')?.status, 'untracked');
+    assert.equal(byPath.get('docs/new/untracked.md')?.isUntracked, true);
+
+    const unchangedFile = await getRepoFileContent(repoPath, 'src/unchanged.ts');
+    assert.equal(unchangedFile.source, 'worktree');
+    assert.ok(unchangedFile.content?.includes('export const stable = 1;'));
+    const trackedFile = await getRepoFileContent(repoPath, 'src/tracked.ts');
+    assert.ok(trackedFile.content?.includes('export const value = 3;'));
+    const untrackedFile = await getRepoFileContent(repoPath, 'docs/new/untracked.md');
+    assert.ok(untrackedFile.content?.includes('# Fresh'));
+    await assert.rejects(() => getRepoFileContent(repoPath, '../outside.txt'), /Invalid repository file path/);
+
+    await fs.rm(path.join(repoPath, 'src', 'unchanged.ts'));
+    invalidateRepoCodeCache(repoPath);
+    const deletedTree = await getRepoTree(repo);
+    assert.equal(
+      deletedTree.files.find((file) => file.path === 'src/unchanged.ts')?.status,
+      'deleted',
+    );
+    const deletedContent = await getRepoFileContent(repoPath, 'src/unchanged.ts');
+    assert.equal(deletedContent.source, 'index');
+    assert.ok(deletedContent.content?.includes('export const stable = 1;'));
+  } finally {
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
 });
 
 test('assertSafeRepoPath blocks parent traversal, control chars, and .git metadata access', () => {

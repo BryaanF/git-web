@@ -16,7 +16,7 @@ export interface ParsedGitStatus {
   conflicted: ChangedFile[];
 }
 
-function mapXYCodeToStatus(code: string): FileChangeStatus {
+export function mapXYCodeToStatus(code: string): FileChangeStatus {
   switch (code) {
     case 'A':
       return 'added';

@@ -7,7 +7,9 @@ import type {
   DiscardResponse,
   RemoteVerifyResult,
   RepoEntry,
+  RepoFileContent,
   RepoStatusSummary,
+  RepoTreeResponse,
   ServerNetworkInfo,
   UncommitMode,
   UncommitPreview,
@@ -109,6 +111,14 @@ export const api = {
 
   getStatus: (repoId: string) =>
     requestJson<RepoStatusSummary>(`/api/repos/${encodeURIComponent(repoId)}/status`),
+
+  getRepoTree: (repoId: string) =>
+    requestJson<RepoTreeResponse>(`/api/repos/${encodeURIComponent(repoId)}/tree`),
+
+  getRepoFile: (repoId: string, filePath: string) =>
+    requestJson<RepoFileContent>(
+      `/api/repos/${encodeURIComponent(repoId)}/file?path=${encodeURIComponent(filePath)}`,
+    ),
 
   getWorkingDiff: (
     repoId: string,

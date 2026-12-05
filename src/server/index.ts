@@ -18,9 +18,12 @@ import {
   getCommitDetail,
   getCommitFileDiff,
   getCommitHistory,
+  getRepoFileContent,
   getRepoStatus,
+  getRepoTree,
   getUncommitPreview,
   getWorkingFileDiff,
+  invalidateRepoCodeCache,
   listBranches,
   pullBranch,
   pushBranch,
@@ -328,6 +331,32 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
     }
   });
 
+  app.get('/api/repos/:id/tree', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const tree = await getRepoTree(repo);
+      return c.json(tree);
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.get('/api/repos/:id/file', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const filePath = c.req.query('path') ?? '';
+      if (!filePath) {
+        return c.json({ error: 'Query parameter "path" is required' }, 400);
+      }
+      const file = await getRepoFileContent(repo.path, filePath);
+      return c.json(file);
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
   app.get('/api/repos/:id/diff', async (c) => {
     try {
       const repo = resolveRepo(c.req.param('id'));
@@ -581,6 +610,7 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
 
       const notifyChange = () => {
         if (closed) return;
+        invalidateRepoCodeCache(repo.path);
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
           if (closed) return;

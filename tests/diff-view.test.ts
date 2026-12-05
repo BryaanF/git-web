@@ -11,7 +11,12 @@ import { createServer as createViteServer } from 'vite';
 import { parseUnifiedPatch } from '../src/server/git/parsers.ts';
 import { runGit } from '../src/server/git/runner.ts';
 import { getRepoStatus, getWorkingFileDiff, stageFiles } from '../src/server/git/service.ts';
-import type { CommitDetail, DiffPayload, RepoStatusSummary } from '../src/shared/types.ts';
+import type {
+  CommitDetail,
+  DiffPayload,
+  RepoStatusSummary,
+  RepoTreeFile,
+} from '../src/shared/types.ts';
 
 test('working diff loads modified, staged, and untracked files with valid unified headers for DiffFile', async () => {
   const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-diff-'));
@@ -122,6 +127,154 @@ test('ChangesTab shows clean empty state with no diff loading spinner when no ch
     assert.ok(html.includes('No changed files'));
     assert.equal(html.includes('Loading diff...'), false);
     assert.equal(html.includes('animate-spin'), false);
+  } finally {
+    await viteServer.close();
+  }
+});
+
+test('FileStatusBadge presents untracked new files as Added with an explanatory title', async () => {
+  const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const viteServer = await createViteServer({
+    root: projectRoot,
+    logLevel: 'silent',
+    appType: 'custom',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+
+  try {
+    const { FileStatusBadge } = (await viteServer.ssrLoadModule(
+      '/src/client/components/StatusBadge.tsx',
+    )) as typeof import('../src/client/components/StatusBadge.tsx');
+
+    const untrackedHtml = renderToStaticMarkup(
+      React.createElement(FileStatusBadge, { status: 'untracked', showLabel: true }),
+    );
+    assert.ok(untrackedHtml.includes('Added'));
+    assert.equal(untrackedHtml.includes('Untracked'), false);
+    assert.ok(untrackedHtml.includes('New file (untracked until staged)'));
+
+    const addedHtml = renderToStaticMarkup(
+      React.createElement(FileStatusBadge, { status: 'added', showLabel: true }),
+    );
+    assert.ok(addedHtml.includes('Added'));
+  } finally {
+    await viteServer.close();
+  }
+});
+
+test('CodeTab renders repository search, filters, and file-preview shell', async () => {
+  const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const viteServer = await createViteServer({
+    root: projectRoot,
+    logLevel: 'silent',
+    appType: 'custom',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+
+  try {
+    const { CodeTab } = (await viteServer.ssrLoadModule(
+      '/src/client/components/CodeTab.tsx',
+    )) as typeof import('../src/client/components/CodeTab.tsx');
+    const status: RepoStatusSummary = {
+      repo: { id: 'code', name: 'code', path: '/tmp/code', addedAt: '2026-01-01T00:00:00.000Z' },
+      branch: 'main',
+      headSha: '1234567890abcdef',
+      upstream: 'origin/main',
+      ahead: 0,
+      behind: 0,
+      isDetached: false,
+      hasRemote: true,
+      remoteName: 'origin',
+      unstaged: [],
+      staged: [],
+      conflicted: [],
+      lastRefreshedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(CodeTab, { repoId: 'code', status, refreshTick: 0 }),
+    );
+    assert.ok(html.includes('Explorer'));
+    assert.ok(html.includes('Search files...'));
+    assert.ok(html.includes('Changed'));
+    assert.ok(html.includes('Added'));
+    assert.ok(html.includes('Scanning repository files...'));
+    assert.ok(html.includes('Select a file to inspect its source'));
+  } finally {
+    await viteServer.close();
+  }
+});
+
+test('CodeExplorer renders a collapsed folder tree and marks only changed files', async () => {
+  const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const viteServer = await createViteServer({
+    root: projectRoot,
+    logLevel: 'silent',
+    appType: 'custom',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+
+  try {
+    const { CodeExplorer } = (await viteServer.ssrLoadModule(
+      '/src/client/components/CodeExplorer.tsx',
+    )) as typeof import('../src/client/components/CodeExplorer.tsx');
+
+    const files: RepoTreeFile[] = [
+      { path: 'src/App.tsx', status: 'modified' },
+      { path: 'src/NewFile.tsx', status: 'untracked', isUntracked: true },
+      { path: 'README.md', status: 'unchanged' },
+    ];
+
+    const treeHtml = renderToStaticMarkup(
+      React.createElement(CodeExplorer, {
+        files,
+        selectedPath: null,
+        searchQuery: '',
+        onSelect: () => {},
+      }),
+    );
+    assert.ok(treeHtml.includes('>src<'));
+    assert.ok(treeHtml.includes('title="1 changed, 1 added inside"'));
+    assert.ok(treeHtml.includes('README.md'));
+    assert.equal(treeHtml.includes('title="src/App.tsx"'), false);
+
+    const modifiedSearchHtml = renderToStaticMarkup(
+      React.createElement(CodeExplorer, {
+        files,
+        selectedPath: 'src/App.tsx',
+        searchQuery: 'App',
+        onSelect: () => {},
+      }),
+    );
+    assert.ok(modifiedSearchHtml.includes('App.tsx'));
+    assert.ok(modifiedSearchHtml.includes('>M</span>'));
+    assert.equal(modifiedSearchHtml.includes('README.md'), false);
+
+    const addedSearchHtml = renderToStaticMarkup(
+      React.createElement(CodeExplorer, {
+        files,
+        selectedPath: null,
+        searchQuery: 'NewFile',
+        onSelect: () => {},
+      }),
+    );
+    assert.ok(addedSearchHtml.includes('NewFile.tsx'));
+    assert.ok(addedSearchHtml.includes('>A</span>'));
+
+    const unchangedSearchHtml = renderToStaticMarkup(
+      React.createElement(CodeExplorer, {
+        files,
+        selectedPath: null,
+        searchQuery: 'README',
+        onSelect: () => {},
+      }),
+    );
+    assert.ok(unchangedSearchHtml.includes('README.md'));
+    assert.equal(unchangedSearchHtml.includes('>M</span>'), false);
+    assert.equal(unchangedSearchHtml.includes('>A</span>'), false);
   } finally {
     await viteServer.close();
   }
