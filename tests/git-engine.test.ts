@@ -347,6 +347,55 @@ test('Git integration: unstaged, untracked, staged diffs & live pushed vs unpush
   }
 });
 
+test('Git integration: HEAD-based working diff includes staged and unstaged lines together', async () => {
+  const repoPath = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-head-diff-'));
+  try {
+    await runGit(repoPath, ['init', '--initial-branch=main']);
+    await runGit(repoPath, ['config', 'user.name', 'Test User']);
+    await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+
+    await fs.writeFile(path.join(repoPath, 'combined.ts'), 'one\ntwo\nthree\n', 'utf8');
+    await runGit(repoPath, ['add', 'combined.ts']);
+    await runGit(repoPath, ['commit', '-m', 'Initial commit']);
+
+    // Stage a change, then edit the same file again without staging it.
+    await fs.writeFile(path.join(repoPath, 'combined.ts'), 'one\nTWO\nthree\n', 'utf8');
+    await runGit(repoPath, ['add', 'combined.ts']);
+    await fs.writeFile(path.join(repoPath, 'combined.ts'), 'one\nTWO\nTHREE\n', 'utf8');
+    await fs.writeFile(path.join(repoPath, 'fresh.ts'), 'brand new\n', 'utf8');
+
+    const sectionDiff = await getWorkingFileDiff(repoPath, 'combined.ts', 'unstaged', 0);
+    assert.equal(sectionDiff.additions, 1);
+    assert.equal(sectionDiff.deletions, 1);
+
+    const headDiff = await getWorkingFileDiff(
+      repoPath,
+      'combined.ts',
+      'unstaged',
+      0,
+      undefined,
+      'head',
+    );
+    assert.equal(headDiff.additions, 2);
+    assert.equal(headDiff.deletions, 2);
+    assert.ok(headDiff.oldContent?.includes('two'));
+    assert.ok(headDiff.newContent?.includes('THREE'));
+
+    const untrackedDiff = await getWorkingFileDiff(
+      repoPath,
+      'fresh.ts',
+      'unstaged',
+      0,
+      'untracked',
+      'head',
+    );
+    assert.equal(untrackedDiff.status, 'untracked');
+    assert.equal(untrackedDiff.additions, 1);
+  } finally {
+    await fs.rm(repoPath, { recursive: true, force: true });
+  }
+});
+
 test('Discard: restores tracked files, unstages staged edits, renames, and new-file opt-in', async () => {
   const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-discard-'));
   const repoPath = path.join(tmpBase, 'repo');

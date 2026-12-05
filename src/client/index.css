@@ -53,6 +53,31 @@
   background-color: #484f58;
 }
 
+/* Code-tab source view uses its own overview ruler/scrollbar rail. */
+.source-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+/* Keep a horizontal scrollbar for unwrapped long lines, hide the vertical one. */
+.source-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 8px;
+}
+
+.source-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.source-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background-color: #30363d;
+}
+
+.source-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #484f58;
+}
+
 /* GitHub Desktop inspired Dark Diff Theme overrides for @git-diff-view */
 .gitdock-diff .diff-tailwindcss-wrapper {
   font-variant-ligatures: none;

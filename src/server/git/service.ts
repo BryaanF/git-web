@@ -644,11 +644,71 @@ export async function getWorkingFileDiff(
   section: 'unstaged' | 'staged' | 'conflicted',
   contextLines = 3,
   hintStatus?: 'untracked',
+  base: 'section' | 'head' = 'section',
 ): Promise<DiffPayload> {
   assertSafeRepoPath(repoPath, filePath);
   const gitPath = toGitSlashPath(filePath);
   const lang = inferLanguageFromPath(gitPath);
   const ctx = Math.max(0, Math.min(contextLines, 50));
+
+  if (base === 'head') {
+    if (hintStatus === 'untracked') {
+      const disk = await readWorktreeText(repoPath, gitPath);
+      return buildUntrackedDiffPayload(gitPath, lang, disk);
+    }
+
+    const [diffRes, headBlob, disk] = await Promise.all([
+      runGit(
+        repoPath,
+        ['diff', 'HEAD', '--no-color', '-M', `--unified=${ctx}`, '--', gitPath],
+        { readOnly: true },
+      ),
+      readGitBlob(repoPath, `HEAD:${gitPath}`),
+      readWorktreeText(repoPath, gitPath),
+    ]);
+
+    if (!diffRes.stdout.trim() && headBlob === undefined) {
+      const untrackedCheck = await runGit(
+        repoPath,
+        ['ls-files', '--others', '--exclude-standard', '--', gitPath],
+        { readOnly: true },
+      );
+      if (untrackedCheck.stdout.trim().length > 0) {
+        return buildUntrackedDiffPayload(gitPath, lang, disk);
+      }
+    }
+
+    const parsed = parseUnifiedPatch(diffRes.stdout);
+    let status: FileChangeStatus = 'modified';
+    if (diffRes.stdout.includes('\ndeleted file mode ')) status = 'deleted';
+    else if (diffRes.stdout.includes('\nnew file mode ')) status = 'added';
+    else if (diffRes.stdout.includes('\nrename from ')) status = 'renamed';
+
+    const oldContent =
+      parsed.isBinary ? undefined : status === 'added' ? '' : headBlob;
+    const newContent =
+      !parsed.isBinary &&
+      !disk.isBinary &&
+      !disk.isTooLarge &&
+      (disk.text?.length ?? 0) <= MAX_CONTENT_BYTES
+        ? disk.text
+        : undefined;
+
+    return {
+      path: gitPath,
+      patch: diffRes.stdout,
+      hunks: parsed.hunks,
+      oldContent,
+      newContent,
+      lang,
+      isBinary: parsed.isBinary,
+      isTooLarge: parsed.lineCount > 4500,
+      lineCount: parsed.lineCount,
+      additions: parsed.additions,
+      deletions: parsed.deletions,
+      status,
+    };
+  }
 
   if (section === 'staged') {
     const [diffRes, blobs] = await Promise.all([

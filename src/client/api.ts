@@ -126,9 +126,10 @@ export const api = {
     section: 'unstaged' | 'staged' | 'conflicted',
     context = 3,
     hint?: 'untracked',
+    base?: 'head',
   ) =>
     requestJson<DiffPayload>(
-      `/api/repos/${encodeURIComponent(repoId)}/diff?path=${encodeURIComponent(filePath)}&section=${section}&context=${context}${hint ? `&hint=${encodeURIComponent(hint)}` : ''}`,
+      `/api/repos/${encodeURIComponent(repoId)}/diff?path=${encodeURIComponent(filePath)}&section=${section}&context=${context}${hint ? `&hint=${encodeURIComponent(hint)}` : ''}${base === 'head' ? '&base=head' : ''}`,
     ),
 
   stageFiles: (repoId: string, paths?: string[]) =>

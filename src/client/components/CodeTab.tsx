@@ -11,7 +11,17 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import type {
   DiffPayload,
   RepoFileContent,
@@ -20,6 +30,13 @@ import type {
   RepoTreeResponse,
 } from '../../shared/types.ts';
 import { api } from '../api.ts';
+import {
+  buildSourceLineMarks,
+  buildSourceOverviewSegments,
+  hasSourceLineMarks,
+  type SourceLineMarkKind,
+  type SourceLineMarks,
+} from '../source-line-marks.ts';
 import { CodeExplorer } from './CodeExplorer.tsx';
 import {
   MobileDiffViewer,
@@ -28,10 +45,18 @@ import {
 } from './MobileDiffViewer.tsx';
 import { FileStatusBadge } from './StatusBadge.tsx';
 
-type CodeFilter = 'all' | 'changed' | 'added';
+type CodeFilter = 'all' | 'changedAdded' | 'changed' | 'added';
 type DiffScope = 'working' | 'lastCommit';
 
 const MAX_CACHED_TREES = 5;
+const CODE_FILTER_STORAGE_KEY = 'gitdock_code_filter';
+const VALID_CODE_FILTERS: readonly CodeFilter[] = ['all', 'changedAdded', 'changed', 'added'];
+
+function readStoredCodeFilter(): CodeFilter {
+  if (typeof window === 'undefined') return 'all';
+  const stored = localStorage.getItem(CODE_FILTER_STORAGE_KEY);
+  return VALID_CODE_FILTERS.includes(stored as CodeFilter) ? (stored as CodeFilter) : 'all';
+}
 
 // Persists across Code-tab unmounts so switching between Changes/History/Code
 // can instantly restore the file list while revalidating in the background.
@@ -53,6 +78,7 @@ function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: n
 
 const FILTERS: Array<{ key: CodeFilter; label: string }> = [
   { key: 'all', label: 'All' },
+  { key: 'changedAdded', label: 'Changed & Added' },
   { key: 'changed', label: 'Changed' },
   { key: 'added', label: 'Added' },
 ];
@@ -73,7 +99,272 @@ function isAddedStatus(status: RepoTreeFile['status']): boolean {
   return status === 'added' || status === 'untracked' || status === 'copied';
 }
 
-function SourceCodeViewer({ file, wrap }: { file: RepoFileContent; wrap: boolean }) {
+function gutterMarkClass(mark: SourceLineMarkKind | undefined): string {
+  if (mark === 'added') {
+    return 'border-l-2 border-emerald-400/80 bg-emerald-500/15 text-emerald-300';
+  }
+  if (mark === 'modified') {
+    return 'border-l-2 border-amber-400/80 bg-amber-500/15 text-amber-300';
+  }
+  return 'border-l-2 border-transparent text-[#6e7681]';
+}
+
+function contentMarkClass(mark: SourceLineMarkKind | undefined): string {
+  if (mark === 'added') return 'bg-emerald-500/10';
+  if (mark === 'modified') return 'bg-amber-500/10';
+  return '';
+}
+
+function DeletedSourceLines({ lines, wrap }: { lines: string[]; wrap: boolean }) {
+  return (
+    <>
+      {lines.map((line, index) => (
+        <Fragment key={index}>
+          <span
+            className="select-none border-r border-[#2b2b2b] border-l-2 border-rose-500/70 bg-[#2d1619] px-3 text-right text-rose-400/90"
+            title="Deleted line (not in the current file)"
+          >
+            −
+          </span>
+          <span
+            className={`bg-[#2d1619] px-3 text-rose-200/90 ${
+              wrap ? 'min-w-0 whitespace-pre-wrap break-words' : 'whitespace-pre'
+            }`}
+          >
+            {line.length > 0 ? line : '\u00A0'}
+          </span>
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+function overviewSegmentClass(kind: SourceLineMarkKind | 'deleted'): string {
+  if (kind === 'added') return 'bg-emerald-400';
+  if (kind === 'modified') return 'bg-amber-400';
+  return 'bg-rose-400';
+}
+
+interface OverviewMarkerPosition {
+  top: number;
+  height: number;
+}
+
+interface CodeOverviewRulerProps {
+  scrollRef: RefObject<HTMLDivElement | null>;
+  marks: SourceLineMarks;
+  lineCount: number;
+  wrap: boolean;
+}
+
+function CodeOverviewRuler({ scrollRef, marks, lineCount, wrap }: CodeOverviewRulerProps) {
+  const totalLines = Math.max(1, lineCount);
+  const segments = useMemo(() => buildSourceOverviewSegments(marks), [marks]);
+  const [thumb, setThumb] = useState({ top: 0, height: 100, visible: false });
+  const [markerPositions, setMarkerPositions] = useState<Map<string, OverviewMarkerPosition>>(
+    () => new Map(),
+  );
+  const draggingRef = useRef(false);
+
+  const updateThumb = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const scrollable = element.scrollHeight - element.clientHeight;
+    const height =
+      element.scrollHeight > 0
+        ? Math.min(100, (element.clientHeight / element.scrollHeight) * 100)
+        : 100;
+    const top = scrollable > 1 ? (element.scrollTop / scrollable) * (100 - height) : 0;
+    setThumb((previous) => {
+      const visible = scrollable > 1;
+      if (
+        previous.visible === visible &&
+        Math.abs(previous.top - top) < 0.05 &&
+        Math.abs(previous.height - height) < 0.05
+      ) {
+        return previous;
+      }
+      return { top, height, visible };
+    });
+  }, [scrollRef]);
+
+  const measureMarkers = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const contentHeight = Math.max(1, element.scrollHeight);
+    const containerRect = element.getBoundingClientRect();
+    const maxTopPercent = 100 - (2 / Math.max(1, element.clientHeight)) * 100;
+    const next = new Map<string, OverviewMarkerPosition>();
+
+    for (const segment of segments) {
+      const key = `${segment.kind}-${segment.start}-${segment.end}`;
+      const startLine = Math.min(totalLines, Math.max(1, segment.start));
+      const endLine = Math.min(totalLines, Math.max(startLine, segment.end));
+      const startElement = element.querySelector<HTMLElement>(
+        `[data-source-line="${startLine}"]`,
+      );
+      let topPx: number;
+      let heightPx: number;
+
+      if (startElement) {
+        const startRect = startElement.getBoundingClientRect();
+        if (segment.start > totalLines) {
+          // Deletion after the last rendered line: pin it to the bottom.
+          topPx = contentHeight - 2;
+          heightPx = 2;
+        } else {
+          topPx = startRect.top - containerRect.top + element.scrollTop;
+          const endElement =
+            endLine === startLine
+              ? startElement
+              : element.querySelector<HTMLElement>(`[data-source-line="${endLine}"]`);
+          const endRect = endElement?.getBoundingClientRect() ?? startRect;
+          heightPx = Math.max(2, endRect.bottom - startRect.top);
+        }
+      } else {
+        // Fallback for unexpected missing rows: estimate from line numbers.
+        topPx = ((startLine - 1) / totalLines) * contentHeight;
+        heightPx = Math.max(2, (1 / totalLines) * contentHeight);
+      }
+
+      if (segment.kind === 'deleted') {
+        heightPx = Math.min(4, Math.max(2, heightPx));
+      }
+
+      next.set(key, {
+        top: Math.max(0, Math.min(maxTopPercent, (topPx / contentHeight) * 100)),
+        height: Math.max(0.01, (heightPx / contentHeight) * 100),
+      });
+    }
+
+    setMarkerPositions((previous) => {
+      if (previous.size === next.size) {
+        let same = true;
+        for (const [key, value] of next) {
+          const old = previous.get(key);
+          if (
+            !old ||
+            Math.abs(old.top - value.top) > 0.01 ||
+            Math.abs(old.height - value.height) > 0.01
+          ) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return previous;
+      }
+      return next;
+    });
+  }, [scrollRef, segments, totalLines]);
+
+  useLayoutEffect(() => {
+    measureMarkers();
+  }, [measureMarkers, wrap]);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const updateLayout = () => {
+      updateThumb();
+      measureMarkers();
+    };
+    updateLayout();
+    element.addEventListener('scroll', updateThumb, { passive: true });
+    const observer = new ResizeObserver(updateLayout);
+    observer.observe(element);
+    // The scroller's own box is capped; observe the wrapped content so marker
+    // positions follow real line heights (fonts/CSS applying, wrap toggles).
+    if (element.firstElementChild) observer.observe(element.firstElementChild);
+    window.addEventListener('resize', updateLayout);
+    return () => {
+      element.removeEventListener('scroll', updateThumb);
+      observer.disconnect();
+      window.removeEventListener('resize', updateLayout);
+    };
+  }, [scrollRef, updateThumb, measureMarkers]);
+
+  useEffect(() => {
+    updateThumb();
+  }, [wrap, lineCount, marks, updateThumb]);
+
+  const scrollFromPointer = (clientY: number, track: HTMLElement) => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const rect = track.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+    element.scrollTop = ratio * (element.scrollHeight - element.clientHeight);
+  };
+
+  const scrollPercent = thumb.visible
+    ? Math.round((thumb.top / Math.max(1, 100 - thumb.height)) * 100)
+    : 0;
+
+  return (
+    <div
+      role="scrollbar"
+      aria-orientation="vertical"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={scrollPercent}
+      aria-label="Code change overview"
+      className="relative w-3.5 shrink-0 cursor-pointer touch-none select-none overflow-hidden border-l border-[#2b2b2b] bg-[#0d1117]"
+      onPointerDown={(event) => {
+        event.currentTarget.setPointerCapture(event.pointerId);
+        draggingRef.current = true;
+        scrollFromPointer(event.clientY, event.currentTarget);
+      }}
+      onPointerMove={(event) => {
+        if (draggingRef.current) {
+          scrollFromPointer(event.clientY, event.currentTarget);
+        }
+      }}
+      onPointerUp={(event) => {
+        draggingRef.current = false;
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      }}
+      onPointerCancel={() => {
+        draggingRef.current = false;
+      }}
+    >
+      {thumb.visible && (
+        <div
+          className="pointer-events-none absolute inset-x-1 rounded-full bg-[#484f58]/90"
+          style={{ top: `${thumb.top}%`, height: `${thumb.height}%`, minHeight: 18 }}
+        />
+      )}
+      {segments.map((segment) => {
+        const start = Math.min(totalLines, Math.max(1, segment.start));
+        const end = Math.min(totalLines, Math.max(start, segment.end));
+        const fallbackTop = ((start - 1) / totalLines) * 100;
+        const fallbackHeight = ((end - start + 1) / totalLines) * 100;
+        const measured = markerPositions.get(`${segment.kind}-${segment.start}-${segment.end}`);
+        const top = measured?.top ?? fallbackTop;
+        const height = measured?.height ?? fallbackHeight;
+        return (
+          <span
+            key={`${segment.kind}-${segment.start}-${segment.end}`}
+            className={`pointer-events-none absolute inset-x-[3px] z-10 rounded-[1px] ${overviewSegmentClass(segment.kind)}`}
+            style={{ top: `${top}%`, height: `${height}%`, minHeight: 2 }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function SourceCodeViewer({
+  file,
+  wrap,
+  marks,
+}: {
+  file: RepoFileContent;
+  wrap: boolean;
+  marks: SourceLineMarks | null;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
   if (file.isTooLarge || file.isBinary || file.source === 'missing' || file.content === undefined) {
     return (
       <div className="rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center">
@@ -98,7 +389,73 @@ function SourceCodeViewer({ file, wrap }: { file: RepoFileContent; wrap: boolean
   const content = file.content.replace(/\r\n/g, '\n');
   const displayContent = content.endsWith('\n') ? content.slice(0, -1) : content;
   const lines = displayContent.split('\n');
-  const gutter = Array.from({ length: lines.length }, (_, index) => String(index + 1)).join('\n');
+  const deletions = marks?.deletions;
+  const trailingDeleted = deletions?.get(lines.length + 1) ?? [];
+  const showMarks = hasSourceLineMarks(marks);
+
+  const codeBody =
+    showMarks && marks ? (
+      <div
+        className={`py-2 font-mono text-xs leading-5 ${
+          wrap ? 'min-w-full' : 'w-max min-w-full'
+        }`}
+        style={{
+          fontSize: 12,
+          display: 'grid',
+          gridTemplateColumns: wrap ? 'auto minmax(0, 1fr)' : 'auto minmax(max-content, 1fr)',
+        }}
+      >
+        {lines.map((line, index) => {
+          const lineNumber = index + 1;
+          const mark = marks.lines.get(lineNumber);
+          const deletedBefore = deletions?.get(lineNumber) ?? [];
+          return (
+            <Fragment key={lineNumber}>
+              {deletedBefore.length > 0 && (
+                <DeletedSourceLines lines={deletedBefore} wrap={wrap} />
+              )}
+              <span
+                className={`select-none border-r border-[#2b2b2b] px-3 text-right tabular-nums ${gutterMarkClass(mark)}`}
+                title={
+                  mark === 'added'
+                    ? 'Added line'
+                    : mark === 'modified'
+                      ? 'Modified line'
+                      : undefined
+                }
+              >
+                {lineNumber}
+              </span>
+              <span
+                data-source-line={lineNumber}
+                className={`px-3 text-[#d4d4d4] ${
+                  wrap ? 'min-w-0 whitespace-pre-wrap break-words' : 'whitespace-pre'
+                } ${contentMarkClass(mark)}`}
+              >
+                {line.length > 0 ? line : '\u00A0'}
+              </span>
+            </Fragment>
+          );
+        })}
+        {trailingDeleted.length > 0 && <DeletedSourceLines lines={trailingDeleted} wrap={wrap} />}
+      </div>
+    ) : (
+      <div className="flex min-w-full font-mono text-xs leading-5" style={{ fontSize: 12 }}>
+        <pre
+          aria-hidden="true"
+          className="shrink-0 select-none border-r border-[#2b2b2b] bg-[#1e1e1e] px-3 py-2 text-right text-[#6e7681]"
+        >
+          {Array.from({ length: lines.length }, (_, index) => String(index + 1)).join('\n')}
+        </pre>
+        <pre
+          className={`min-w-0 flex-1 px-3 py-2 text-[#d4d4d4] ${
+            wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+          }`}
+        >
+          {displayContent}
+        </pre>
+      </div>
+    );
 
   return (
     <div className="overflow-hidden rounded-lg border border-[#2b2b2b] bg-[#1e1e1e]">
@@ -107,23 +464,24 @@ function SourceCodeViewer({ file, wrap }: { file: RepoFileContent; wrap: boolean
           {file.note}
         </div>
       )}
-      <div className="overflow-auto">
-        <div className="flex min-w-full font-mono text-xs leading-5" style={{ fontSize: 12 }}>
-          <pre
-            aria-hidden="true"
-            className="shrink-0 select-none border-r border-[#2b2b2b] bg-[#1e1e1e] px-3 py-2 text-right text-[#6e7681]"
+      {showMarks && marks ? (
+        <div className="flex items-stretch">
+          <div
+            ref={scrollRef}
+            className="source-scroll min-w-0 max-h-[70dvh] flex-1 overflow-auto lg:max-h-[calc(100dvh-11rem)]"
           >
-            {gutter}
-          </pre>
-          <pre
-            className={`min-w-0 flex-1 px-3 py-2 text-[#d4d4d4] ${
-              wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
-            }`}
-          >
-            {displayContent}
-          </pre>
+            {codeBody}
+          </div>
+          <CodeOverviewRuler
+            scrollRef={scrollRef}
+            marks={marks}
+            lineCount={lines.length}
+            wrap={wrap}
+          />
         </div>
-      </div>
+      ) : (
+        <div className="overflow-auto">{codeBody}</div>
+      )}
     </div>
   );
 }
@@ -143,13 +501,13 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
 
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
-  const [filter, setFilter] = useState<CodeFilter>('all');
+  const [filter, setFilter] = useState<CodeFilter>(readStoredCodeFilter);
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [file, setFile] = useState<RepoFileContent | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
-  const [wrapSource, setWrapSource] = useState(false);
+  const [wrapSource, setWrapSource] = useState(true);
   const [copied, setCopied] = useState(false);
 
   const [viewMode, setViewMode] = useState<'source' | 'diff'>('source');
@@ -161,6 +519,7 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
   const [diffPreferences, setDiffPreferences] = useState<DiffViewerPreferences>(() =>
     getDefaultDiffViewerPreferences('unified'),
   );
+  const [sourceMarks, setSourceMarks] = useState<SourceLineMarks | null>(null);
 
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : false,
@@ -169,6 +528,7 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
 
   const fileCacheRef = useRef<Map<string, RepoFileContent>>(new Map());
   const diffCacheRef = useRef<Map<string, DiffPayload>>(new Map());
+  const marksCacheRef = useRef<Map<string, SourceLineMarks>>(new Map());
   const listPaneRef = useRef<HTMLDivElement | null>(null);
   const codePaneRef = useRef<HTMLDivElement | null>(null);
 
@@ -185,23 +545,29 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
   useEffect(() => {
     fileCacheRef.current.clear();
     diffCacheRef.current.clear();
+    marksCacheRef.current.clear();
     setSelectedPath(null);
     setFile(null);
     setFileError(null);
     setFileLoading(false);
+    setSourceMarks(null);
     setDiff(null);
     setDiffError(null);
     setDiffLoading(false);
     setViewMode('source');
-    setFilter('all');
     setQuery('');
   }, [repoId]);
+
+  useEffect(() => {
+    localStorage.setItem(CODE_FILTER_STORAGE_KEY, filter);
+  }, [filter]);
 
   // Cached content is immediately available on tab switches, but SSE refreshes
   // must re-read the worktree.
   useEffect(() => {
     fileCacheRef.current.clear();
     diffCacheRef.current.clear();
+    marksCacheRef.current.clear();
   }, [repoId, refreshTick]);
 
   useEffect(() => {
@@ -303,6 +669,55 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
       cancelled = true;
     };
   }, [repoId, selectedPath, refreshTick, reloadNonce]);
+
+  // Source-view line markers mirror the working tree against HEAD so large
+  // refactors can be spotted without opening the diff view.
+  useEffect(() => {
+    if (
+      viewMode !== 'source' ||
+      !selectedFile?.section ||
+      selectedFile.status === 'conflicted' ||
+      !file ||
+      file.isBinary ||
+      file.isTooLarge ||
+      file.source !== 'worktree'
+    ) {
+      setSourceMarks(null);
+      return;
+    }
+
+    let cancelled = false;
+    const cacheKey = `${repoId}\0${selectedFile.section}\0${selectedFile.path}`;
+    const cached = marksCacheRef.current.get(cacheKey);
+    if (cached) {
+      setSourceMarks(cached);
+      return;
+    }
+
+    setSourceMarks(null);
+    api
+      .getWorkingDiff(
+        repoId,
+        selectedFile.path,
+        selectedFile.section,
+        0,
+        selectedFile.isUntracked ? 'untracked' : undefined,
+        'head',
+      )
+      .then((diff) => {
+        if (cancelled) return;
+        const next = buildSourceLineMarks(diff);
+        setBoundedCache(marksCacheRef.current, cacheKey, next, 40);
+        setSourceMarks(next);
+      })
+      .catch(() => {
+        if (!cancelled) setSourceMarks(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [repoId, viewMode, selectedFile, file, refreshTick, reloadNonce]);
 
   const hasWorkingDiff = Boolean(selectedFile?.section);
   const hasLastCommitDiff = Boolean(selectedFile?.lastCommitStatus && tree?.lastCommit);
@@ -418,6 +833,7 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
     const files = tree?.files ?? [];
     return {
       all: files.length,
+      changedAdded: files.filter((fileItem) => fileItem.status !== 'unchanged').length,
       changed: files.filter(
         (fileItem) => fileItem.status !== 'unchanged' && !isAddedStatus(fileItem.status),
       ).length,
@@ -427,6 +843,7 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
 
   const filteredFiles = useMemo(() => {
     return (tree?.files ?? []).filter((fileItem) => {
+      if (filter === 'changedAdded') return fileItem.status !== 'unchanged';
       if (filter === 'changed') {
         return fileItem.status !== 'unchanged' && !isAddedStatus(fileItem.status);
       }
@@ -659,7 +1076,35 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center justify-end gap-1">
+                    {hasSourceLineMarks(sourceMarks) && (
+                      <span
+                        className="mr-1 inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-1.5 py-0.5 text-[10px]"
+                        title="Line markers from uncommitted changes against HEAD"
+                      >
+                        <span
+                          className="inline-flex items-center gap-0.5 text-emerald-300"
+                          title={`${sourceMarks.addedCount} added line${sourceMarks.addedCount === 1 ? '' : 's'}`}
+                        >
+                          <span className="h-2 w-2 rounded-[2px] bg-emerald-400/80" />
+                          {`+${sourceMarks.addedCount}`}
+                        </span>
+                        <span
+                          className="inline-flex items-center gap-0.5 text-amber-300"
+                          title={`${sourceMarks.modifiedCount} modified line${sourceMarks.modifiedCount === 1 ? '' : 's'}`}
+                        >
+                          <span className="h-2 w-2 rounded-[2px] bg-amber-400/80" />
+                          {`~${sourceMarks.modifiedCount}`}
+                        </span>
+                        <span
+                          className="inline-flex items-center gap-0.5 text-rose-300"
+                          title={`${sourceMarks.deletedCount} deleted line${sourceMarks.deletedCount === 1 ? '' : 's'}`}
+                        >
+                          <span className="h-2 w-2 rounded-[2px] bg-rose-500/80" />
+                          {`−${sourceMarks.deletedCount}`}
+                        </span>
+                      </span>
+                    )}
                     <span className="mr-1 text-[10px] text-[#6e7681]">
                       {file
                         ? `${formatBytes(file.byteSize)} · ${file.lineCount.toLocaleString()} lines`
@@ -701,7 +1146,7 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
                   {fileError}
                 </div>
               ) : file ? (
-                <SourceCodeViewer file={file} wrap={wrapSource} />
+                <SourceCodeViewer file={file} wrap={wrapSource} marks={sourceMarks} />
               ) : null}
             </div>
           ) : (

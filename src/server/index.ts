@@ -367,12 +367,13 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
       const section =
         sectionRaw === 'staged' || sectionRaw === 'conflicted' ? sectionRaw : 'unstaged';
       const hint = hintRaw === 'untracked' ? 'untracked' : undefined;
+      const base = c.req.query('base') === 'head' ? 'head' : 'section';
 
       if (!filePath) {
         return c.json({ error: 'Query parameter "path" is required' }, 400);
       }
 
-      const diff = await getWorkingFileDiff(repo.path, filePath, section, context, hint);
+      const diff = await getWorkingFileDiff(repo.path, filePath, section, context, hint, base);
       return c.json(diff);
     } catch (err) {
       const parsed = parseErrorPayload(err);
