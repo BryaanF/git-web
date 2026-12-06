@@ -11,9 +11,12 @@ import { createAuthManager, setAuthCookie, type AuthManager } from './auth.ts';
 import { browseDirectories } from './fs/browse.ts';
 import { GitCommandError } from './git/runner.ts';
 import {
+  applyStash,
   checkoutBranch,
   createCommit,
+  createStash,
   discardChanges,
+  dropStash,
   fetchRemote,
   getCommitDetail,
   getCommitFileDiff,
@@ -21,10 +24,13 @@ import {
   getRepoFileContent,
   getRepoStatus,
   getRepoTree,
+  getStashDetail,
+  getStashFileDiff,
   getUncommitPreview,
   getWorkingFileDiff,
   invalidateRepoCodeCache,
   listBranches,
+  listStashes,
   pullBranch,
   pushBranch,
   stageFiles,
@@ -368,12 +374,21 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
         sectionRaw === 'staged' || sectionRaw === 'conflicted' ? sectionRaw : 'unstaged';
       const hint = hintRaw === 'untracked' ? 'untracked' : undefined;
       const base = c.req.query('base') === 'head' ? 'head' : 'section';
+      const oldPath = c.req.query('oldPath') || undefined;
 
       if (!filePath) {
         return c.json({ error: 'Query parameter "path" is required' }, 400);
       }
 
-      const diff = await getWorkingFileDiff(repo.path, filePath, section, context, hint, base);
+      const diff = await getWorkingFileDiff(
+        repo.path,
+        filePath,
+        section,
+        context,
+        hint,
+        base,
+        oldPath,
+      );
       return c.json(diff);
     } catch (err) {
       const parsed = parseErrorPayload(err);
@@ -442,10 +457,123 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
   app.post('/api/repos/:id/commit', async (c) => {
     try {
       const repo = resolveRepo(c.req.param('id'));
-      const body = (await c.req.json()) as { summary?: string; description?: string };
-      const result = await createCommit(repo.path, body.summary ?? '', body.description ?? '');
+      const body = (await c.req.json()) as {
+        summary?: string;
+        description?: string;
+        paths?: unknown;
+      };
+      const paths = Array.isArray(body.paths)
+        ? body.paths
+            .filter((value): value is string => typeof value === 'string')
+            .map((value) => value.trim())
+            .filter(Boolean)
+        : undefined;
+      if (Array.isArray(body.paths) && (!paths || paths.length === 0)) {
+        return c.json({ error: 'Select at least one changed file to commit.' }, 400);
+      }
+      const result = await createCommit(
+        repo.path,
+        body.summary ?? '',
+        body.description ?? '',
+        paths,
+      );
       const status = await getRepoStatus(repo);
       return c.json({ ...result, status });
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.get('/api/repos/:id/stashes', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const stashes = await listStashes(repo.path);
+      return c.json({ stashes });
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.post('/api/repos/:id/stashes', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const body = (await c.req.json().catch(() => ({}))) as {
+        message?: unknown;
+        includeUntracked?: unknown;
+        keepIndex?: unknown;
+        paths?: unknown;
+      };
+      const paths = Array.isArray(body.paths)
+        ? body.paths
+            .filter((value): value is string => typeof value === 'string')
+            .map((value) => value.trim())
+            .filter(Boolean)
+        : undefined;
+      const res = await createStash(repo.path, {
+        message: typeof body.message === 'string' ? body.message : undefined,
+        includeUntracked: body.includeUntracked === true,
+        keepIndex: body.keepIndex === true,
+        paths: paths && paths.length > 0 ? paths : undefined,
+      });
+      const [status, stashes] = await Promise.all([getRepoStatus(repo), listStashes(repo.path)]);
+      return c.json({ status, stashes, output: res.output }, 201);
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.get('/api/repos/:id/stashes/:ref', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const detail = await getStashDetail(repo.path, c.req.param('ref'));
+      return c.json(detail);
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.get('/api/repos/:id/stashes/:ref/diff', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const filePath = c.req.query('path') ?? '';
+      const oldPath = c.req.query('oldPath') || undefined;
+      const context = Number.parseInt(c.req.query('context') ?? '3', 10) || 3;
+      if (!filePath) {
+        return c.json({ error: 'Query parameter "path" is required' }, 400);
+      }
+      const diff = await getStashFileDiff(repo.path, c.req.param('ref'), filePath, context, oldPath);
+      return c.json(diff);
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.post('/api/repos/:id/stashes/:ref/apply', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const body = (await c.req.json().catch(() => ({}))) as { pop?: unknown };
+      const res = await applyStash(repo.path, c.req.param('ref'), {
+        pop: body.pop === true,
+      });
+      const [status, stashes] = await Promise.all([getRepoStatus(repo), listStashes(repo.path)]);
+      return c.json({ status, stashes, output: res.output });
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.delete('/api/repos/:id/stashes/:ref', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const res = await dropStash(repo.path, c.req.param('ref'));
+      const [status, stashes] = await Promise.all([getRepoStatus(repo), listStashes(repo.path)]);
+      return c.json({ status, stashes, output: res.output });
     } catch (err) {
       const parsed = parseErrorPayload(err);
       return c.json({ error: parsed.message }, parsed.status);

@@ -470,7 +470,7 @@ test('Frontend Diff Engine & React Render Performance: DiffFile highlighting and
 
     const makeFiles = (count: number, section: 'unstaged' | 'staged'): ChangedFile[] =>
       Array.from({ length: count }, (_, idx) => ({
-        path: `src/components/feature-${idx}/Panel.tsx`,
+        path: `src/components/${section}-feature-${idx}/Panel.tsx`,
         status: idx % 5 === 0 ? 'added' : 'modified',
         section,
       }));
@@ -501,7 +501,7 @@ test('Frontend Diff Engine & React Render Performance: DiffFile highlighting and
           onCommitted: () => {},
         }),
       );
-      assert.ok(html.includes('All (100)'));
+      assert.ok(html.includes('Changes (100)'));
     });
     logMetric('frontend.ChangesTab render (100 files)', changesRenderStats, 320);
     assert.ok(changesRenderStats.p50Ms <= 160, `ChangesTab render p50 ${changesRenderStats.p50Ms.toFixed(2)}ms exceeded 160ms`);

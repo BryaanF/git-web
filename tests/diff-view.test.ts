@@ -124,10 +124,184 @@ test('ChangesTab shows clean empty state with no diff loading spinner when no ch
     );
 
     assert.ok(html.includes('Working tree clean'));
+    assert.ok(html.includes('Stashed Changes (0)'));
+    assert.ok(html.includes('Stashed (0)'));
     assert.ok(html.includes('No changed files'));
     assert.equal(html.includes('Loading diff...'), false);
     assert.equal(html.includes('animate-spin'), false);
   } finally {
+    await viteServer.close();
+  }
+});
+
+test('ChangesTab unifies staged/unstaged into Changes with checkboxes, collapsible sections, and localStorage persistence', async () => {
+  const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const viteServer = await createViteServer({
+    root: projectRoot,
+    logLevel: 'silent',
+    appType: 'custom',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+
+  const previousWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value);
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+  };
+
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: { localStorage: mockStorage },
+  });
+
+  try {
+    const {
+      CHANGES_COLLAPSED_STORAGE_KEY,
+      ChangesTab,
+      buildUnifiedWorkingChanges,
+      readStoredCollapsedSections,
+      writeStoredCollapsedSections,
+    } = (await viteServer.ssrLoadModule(
+      '/src/client/components/ChangesTab.tsx',
+    )) as typeof import('../src/client/components/ChangesTab.tsx');
+
+    const workingStatus: RepoStatusSummary = {
+      repo: { id: 'work', name: 'work', path: '/tmp/work', addedAt: '2026-01-01T00:00:00.000Z' },
+      branch: 'main',
+      headSha: '1234567890abcdef',
+      upstream: 'origin/main',
+      ahead: 0,
+      behind: 0,
+      isDetached: false,
+      hasRemote: true,
+      remoteName: 'origin',
+      staged: [
+        { path: 'src/both.ts', status: 'modified', section: 'staged' },
+        { path: 'src/renamed.ts', oldPath: 'src/old.ts', status: 'renamed', section: 'staged' },
+      ],
+      unstaged: [
+        { path: 'src/both.ts', status: 'modified', section: 'unstaged' },
+        { path: 'src/fresh.ts', status: 'untracked', section: 'unstaged', isUntracked: true },
+      ],
+      conflicted: [],
+      lastRefreshedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    // Partially-staged files (`MM`) merge into a single row and preserve rename metadata.
+    const unified = buildUnifiedWorkingChanges(workingStatus);
+    assert.deepEqual(
+      unified.map((u) => ({ path: u.path, status: u.status, oldPath: u.oldPath, isUntracked: u.isUntracked })),
+      [
+        { path: 'src/both.ts', status: 'modified', oldPath: undefined, isUntracked: false },
+        { path: 'src/fresh.ts', status: 'untracked', oldPath: undefined, isUntracked: true },
+        { path: 'src/renamed.ts', status: 'renamed', oldPath: 'src/old.ts', isUntracked: false },
+      ],
+    );
+
+    const renderChanges = () =>
+      renderToStaticMarkup(
+        React.createElement(ChangesTab, {
+          repoId: 'work',
+          status: workingStatus,
+          refreshTick: 0,
+          onStatusUpdated: () => {},
+          onCommitted: () => {},
+        }),
+      );
+
+    // Default: both Changes and Stashed Changes expanded, all unified files checked by default
+    assert.deepEqual(readStoredCollapsedSections(), {
+      changes: false,
+      stashed: false,
+    });
+    const expandedHtml = renderChanges();
+    assert.ok(expandedHtml.includes('aria-controls="changes-section-changes"'));
+    assert.ok(expandedHtml.includes('aria-controls="changes-section-stashed"'));
+    assert.ok(expandedHtml.includes('title="Collapse Changes"'));
+    assert.ok(expandedHtml.includes('title="Collapse Stashed Changes"'));
+    assert.ok(expandedHtml.includes('Changes (3)'));
+    assert.ok(expandedHtml.includes('3/3 selected'));
+    assert.ok(expandedHtml.includes('Include src/both.ts in commit'));
+    assert.ok(expandedHtml.includes('Include src/fresh.ts in commit'));
+    assert.ok(expandedHtml.includes('Include src/renamed.ts in commit'));
+    assert.ok(expandedHtml.includes('Commit Changes (3)'));
+    assert.equal(expandedHtml.includes('Staged Changes'), false);
+    assert.equal(expandedHtml.includes('Unstaged Changes'), false);
+    assert.ok(expandedHtml.includes('No stashed changes yet.'));
+
+    // Persist changes collapsed -> simulated page refresh keeps Changes collapsed and Stashed expanded
+    writeStoredCollapsedSections({ changes: true, stashed: false });
+    assert.deepEqual(readStoredCollapsedSections(), { changes: true, stashed: false });
+    const changesCollapsedHtml = renderChanges();
+    assert.ok(changesCollapsedHtml.includes('title="Expand Changes"'));
+    assert.ok(changesCollapsedHtml.includes('title="Collapse Stashed Changes"'));
+    assert.equal(changesCollapsedHtml.includes('Include src/both.ts in commit'), false);
+    assert.ok(changesCollapsedHtml.includes('No stashed changes yet.'));
+
+    // Persist stashed collapsed -> simulated page refresh keeps Stashed collapsed and Changes expanded
+    writeStoredCollapsedSections({ changes: false, stashed: true });
+    assert.deepEqual(readStoredCollapsedSections(), { changes: false, stashed: true });
+    const stashedCollapsedHtml = renderChanges();
+    assert.ok(stashedCollapsedHtml.includes('title="Collapse Changes"'));
+    assert.ok(stashedCollapsedHtml.includes('title="Expand Stashed Changes"'));
+    assert.ok(stashedCollapsedHtml.includes('Include src/both.ts in commit'));
+    assert.equal(stashedCollapsedHtml.includes('No stashed changes yet.'), false);
+
+    // Persist both collapsed -> commit composer remains visible
+    writeStoredCollapsedSections({ changes: true, stashed: true });
+    const allCollapsedHtml = renderChanges();
+    assert.ok(allCollapsedHtml.includes('title="Expand Changes"'));
+    assert.ok(allCollapsedHtml.includes('title="Expand Stashed Changes"'));
+    assert.equal(allCollapsedHtml.includes('Include src/both.ts in commit'), false);
+    assert.equal(allCollapsedHtml.includes('No stashed changes yet.'), false);
+    assert.ok(allCollapsedHtml.includes('Commit Changes (3)'));
+
+    // Legacy / corrupt / partial / non-object JSON safely falls back
+    store.set(
+      CHANGES_COLLAPSED_STORAGE_KEY,
+      JSON.stringify({ staged: true, unstaged: false, stashed: true }),
+    );
+    assert.deepEqual(readStoredCollapsedSections(), { changes: false, stashed: true });
+    store.set(CHANGES_COLLAPSED_STORAGE_KEY, '{bad-json');
+    assert.deepEqual(readStoredCollapsedSections(), { changes: false, stashed: false });
+    store.set(CHANGES_COLLAPSED_STORAGE_KEY, 'null');
+    assert.deepEqual(readStoredCollapsedSections(), { changes: false, stashed: false });
+    store.set(CHANGES_COLLAPSED_STORAGE_KEY, JSON.stringify({ changes: 'yes', stashed: true }));
+    assert.deepEqual(readStoredCollapsedSections(), { changes: false, stashed: true });
+
+    // Storage access errors never throw
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: {
+        localStorage: {
+          getItem: () => {
+            throw new Error('blocked');
+          },
+          setItem: () => {
+            throw new Error('quota');
+          },
+        },
+      },
+    });
+    assert.deepEqual(readStoredCollapsedSections(), { changes: false, stashed: false });
+    assert.doesNotThrow(() =>
+      writeStoredCollapsedSections({ changes: true, stashed: true }),
+    );
+  } finally {
+    if (previousWindowDescriptor) {
+      Object.defineProperty(globalThis, 'window', previousWindowDescriptor);
+    } else {
+      delete (globalThis as { window?: unknown }).window;
+    }
     await viteServer.close();
   }
 });

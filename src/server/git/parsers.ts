@@ -388,3 +388,77 @@ export function parseCommitFilesOutput(numstatOut: string, nameStatusOut: string
 
   return files;
 }
+
+/**
+ * Parses NUL-delimited (`-z`) `--numstat` and `--name-status` outputs from
+ * `git stash show` or `git diff` so renames, copies, spaces, and binary files
+ * stay unambiguous.
+ */
+export function parseDiffFilesOutputZ(numstatZ: string, nameStatusZ: string): CommitChangedFile[] {
+  const statusMap = new Map<string, { status: FileChangeStatus; oldPath?: string }>();
+  const statusTokens = nameStatusZ.split('\0');
+  let i = 0;
+
+  while (i < statusTokens.length) {
+    const codeToken = statusTokens[i];
+    i += 1;
+    if (!codeToken) continue;
+
+    const code = codeToken[0] ?? 'M';
+    if (code === 'R' || code === 'C') {
+      const oldPath = statusTokens[i] ?? '';
+      const newPath = statusTokens[i + 1] ?? '';
+      i += 2;
+      if (newPath) {
+        statusMap.set(newPath, { status: mapXYCodeToStatus(code), oldPath: oldPath || undefined });
+      }
+    } else {
+      const filePath = statusTokens[i] ?? '';
+      i += 1;
+      if (filePath) {
+        statusMap.set(filePath, { status: mapXYCodeToStatus(code) });
+      }
+    }
+  }
+
+  const files: CommitChangedFile[] = [];
+  const numTokens = numstatZ.split('\0');
+  let j = 0;
+
+  while (j < numTokens.length) {
+    const token = numTokens[j];
+    j += 1;
+    if (!token) continue;
+
+    const firstTab = token.indexOf('\t');
+    const secondTab = firstTab >= 0 ? token.indexOf('\t', firstTab + 1) : -1;
+    if (firstTab < 0 || secondTab < 0) continue;
+
+    const addRaw = token.slice(0, firstTab);
+    const delRaw = token.slice(firstTab + 1, secondTab);
+    let filePath = token.slice(secondTab + 1);
+    let oldPathFromNumstat: string | undefined;
+
+    if (!filePath) {
+      oldPathFromNumstat = numTokens[j] || undefined;
+      filePath = numTokens[j + 1] ?? '';
+      j += 2;
+    }
+
+    if (!filePath) continue;
+
+    const isBinary = addRaw === '-' || delRaw === '-';
+    const meta = statusMap.get(filePath);
+
+    files.push({
+      path: filePath,
+      oldPath: meta?.oldPath ?? oldPathFromNumstat,
+      status: meta?.status ?? 'modified',
+      additions: isBinary ? 0 : Number.parseInt(addRaw, 10) || 0,
+      deletions: isBinary ? 0 : Number.parseInt(delRaw, 10) || 0,
+      isBinary,
+    });
+  }
+
+  return files;
+}

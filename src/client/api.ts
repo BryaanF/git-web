@@ -11,6 +11,9 @@ import type {
   RepoStatusSummary,
   RepoTreeResponse,
   ServerNetworkInfo,
+  StashDetail,
+  StashListResponse,
+  StashMutationResponse,
   UncommitMode,
   UncommitPreview,
   UncommitResponse,
@@ -127,9 +130,10 @@ export const api = {
     context = 3,
     hint?: 'untracked',
     base?: 'head',
+    oldPath?: string,
   ) =>
     requestJson<DiffPayload>(
-      `/api/repos/${encodeURIComponent(repoId)}/diff?path=${encodeURIComponent(filePath)}&section=${section}&context=${context}${hint ? `&hint=${encodeURIComponent(hint)}` : ''}${base === 'head' ? '&base=head' : ''}`,
+      `/api/repos/${encodeURIComponent(repoId)}/diff?path=${encodeURIComponent(filePath)}&section=${section}&context=${context}${hint ? `&hint=${encodeURIComponent(hint)}` : ''}${base === 'head' ? '&base=head' : ''}${oldPath ? `&oldPath=${encodeURIComponent(oldPath)}` : ''}`,
     ),
 
   stageFiles: (repoId: string, paths?: string[]) =>
@@ -171,13 +175,63 @@ export const api = {
       },
     ),
 
-  commit: (repoId: string, summary: string, description: string) =>
+  commit: (repoId: string, summary: string, description: string, paths?: string[]) =>
     requestJson<{ sha: string; status: RepoStatusSummary }>(
       `/api/repos/${encodeURIComponent(repoId)}/commit`,
       {
         method: 'POST',
-        body: JSON.stringify({ summary, description }),
+        body: JSON.stringify(
+          paths ? { summary, description, paths } : { summary, description },
+        ),
       },
+    ),
+
+  listStashes: (repoId: string) =>
+    requestJson<StashListResponse>(`/api/repos/${encodeURIComponent(repoId)}/stashes`),
+
+  createStash: (
+    repoId: string,
+    options: {
+      message?: string;
+      includeUntracked?: boolean;
+      keepIndex?: boolean;
+      paths?: string[];
+    } = {},
+  ) =>
+    requestJson<StashMutationResponse>(`/api/repos/${encodeURIComponent(repoId)}/stashes`, {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+
+  getStashDetail: (repoId: string, stashRef: string) =>
+    requestJson<StashDetail>(
+      `/api/repos/${encodeURIComponent(repoId)}/stashes/${encodeURIComponent(stashRef)}`,
+    ),
+
+  getStashFileDiff: (
+    repoId: string,
+    stashRef: string,
+    filePath: string,
+    context = 3,
+    oldPath?: string,
+  ) =>
+    requestJson<DiffPayload>(
+      `/api/repos/${encodeURIComponent(repoId)}/stashes/${encodeURIComponent(stashRef)}/diff?path=${encodeURIComponent(filePath)}&context=${context}${oldPath ? `&oldPath=${encodeURIComponent(oldPath)}` : ''}`,
+    ),
+
+  applyStash: (repoId: string, stashRef: string, options: { pop?: boolean } = {}) =>
+    requestJson<StashMutationResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/stashes/${encodeURIComponent(stashRef)}/apply`,
+      {
+        method: 'POST',
+        body: JSON.stringify(options),
+      },
+    ),
+
+  dropStash: (repoId: string, stashRef: string) =>
+    requestJson<StashMutationResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/stashes/${encodeURIComponent(stashRef)}`,
+      { method: 'DELETE' },
     ),
 
   getCommits: (repoId: string, limit = 40, offset = 0) =>

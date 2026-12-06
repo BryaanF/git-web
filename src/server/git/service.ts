@@ -18,6 +18,8 @@ import type {
   RepoTreeFile,
   RepoTreeLastCommit,
   RepoTreeResponse,
+  StashDetail,
+  StashEntry,
   UncommitMode,
   UncommitPreview,
   UncommitResult,
@@ -27,7 +29,7 @@ import {
   buildUntrackedUnifiedPatch,
   inferLanguageFromPath,
   mapXYCodeToStatus,
-  parseCommitFilesOutput,
+  parseDiffFilesOutputZ,
   parseUnifiedPatch,
 } from './parsers.ts';
 import { GitCommandError, runGit, runGitBinaryWithInput } from './runner.ts';
@@ -638,6 +640,29 @@ function buildUntrackedDiffPayload(
   };
 }
 
+function selectSingleFilePatch(rawPatch: string, targetPath: string): string {
+  const normalized = rawPatch.replace(/\r\n/g, '\n');
+  const sections = normalized.split(/(?=^diff --git )/m).filter(Boolean);
+  if (sections.length <= 1) return rawPatch;
+
+  return (
+    sections.find((section) => section.includes(`\n+++ b/${targetPath}\n`)) ??
+    sections.find((section) => section.includes(`\nrename to ${targetPath}\n`)) ??
+    sections.find((section) => section.includes(` b/${targetPath}\n`)) ??
+    sections[0]
+  );
+}
+
+function inferPatchFileStatus(
+  patch: string,
+  fallback: FileChangeStatus = 'modified',
+): FileChangeStatus {
+  if (patch.includes('\ndeleted file mode ')) return 'deleted';
+  if (patch.includes('\nnew file mode ')) return 'added';
+  if (patch.includes('\nrename from ')) return 'renamed';
+  return fallback;
+}
+
 export async function getWorkingFileDiff(
   repoPath: string,
   filePath: string,
@@ -645,9 +670,15 @@ export async function getWorkingFileDiff(
   contextLines = 3,
   hintStatus?: 'untracked',
   base: 'section' | 'head' = 'section',
+  oldPath?: string,
 ): Promise<DiffPayload> {
   assertSafeRepoPath(repoPath, filePath);
   const gitPath = toGitSlashPath(filePath);
+  let gitOldPath: string | undefined;
+  if (oldPath) {
+    assertSafeRepoPath(repoPath, oldPath);
+    gitOldPath = toGitSlashPath(oldPath);
+  }
   const lang = inferLanguageFromPath(gitPath);
   const ctx = Math.max(0, Math.min(contextLines, 50));
 
@@ -657,15 +688,46 @@ export async function getWorkingFileDiff(
       return buildUntrackedDiffPayload(gitPath, lang, disk);
     }
 
+    const diffPaths = gitOldPath && gitOldPath !== gitPath ? [gitPath, gitOldPath] : [gitPath];
     const [diffRes, headBlob, disk] = await Promise.all([
       runGit(
         repoPath,
-        ['diff', 'HEAD', '--no-color', '-M', `--unified=${ctx}`, '--', gitPath],
-        { readOnly: true },
+        ['diff', 'HEAD', '--no-color', '-M', `--unified=${ctx}`, '--', ...diffPaths],
+        { allowNonZeroExit: true, readOnly: true },
       ),
-      readGitBlob(repoPath, `HEAD:${gitPath}`),
+      readGitBlob(repoPath, `HEAD:${gitOldPath ?? gitPath}`),
       readWorktreeText(repoPath, gitPath),
     ]);
+
+    if (diffRes.exitCode !== 0) {
+      // Unborn repository (no HEAD commit yet): show worktree/staged file as added.
+      const headExists = await runGit(repoPath, ['rev-parse', '--verify', 'HEAD'], {
+        allowNonZeroExit: true,
+        readOnly: true,
+      });
+      if (headExists.exitCode !== 0) {
+        if (disk.text !== undefined || disk.isBinary || disk.isTooLarge) {
+          const payload = buildUntrackedDiffPayload(gitPath, lang, disk);
+          return { ...payload, status: 'added' };
+        }
+        const indexBlob = await readGitBlob(repoPath, `:${gitPath}`);
+        if (indexBlob !== undefined) {
+          const payload = buildUntrackedDiffPayload(gitPath, lang, {
+            text: indexBlob,
+            isBinary: false,
+            isTooLarge: false,
+          });
+          return { ...payload, status: 'added' };
+        }
+      } else {
+        throw new GitCommandError(diffRes.stderr.trim() || 'Failed to read diff against HEAD', {
+          code: diffRes.exitCode,
+          stderr: diffRes.stderr,
+          stdout: diffRes.stdout,
+          args: ['diff', 'HEAD', '--', ...diffPaths],
+        });
+      }
+    }
 
     if (!diffRes.stdout.trim() && headBlob === undefined) {
       const untrackedCheck = await runGit(
@@ -678,25 +740,40 @@ export async function getWorkingFileDiff(
       }
     }
 
-    const parsed = parseUnifiedPatch(diffRes.stdout);
-    let status: FileChangeStatus = 'modified';
-    if (diffRes.stdout.includes('\ndeleted file mode ')) status = 'deleted';
-    else if (diffRes.stdout.includes('\nnew file mode ')) status = 'added';
-    else if (diffRes.stdout.includes('\nrename from ')) status = 'renamed';
+    const patchText = selectSingleFilePatch(diffRes.stdout, gitPath);
+    const parsed = parseUnifiedPatch(patchText);
+    const status = inferPatchFileStatus(patchText);
+
+    let resolvedOldBlob = headBlob;
+    let resolvedOldPath = status === 'added' || status === 'deleted' ? undefined : gitOldPath;
+    if (status === 'renamed') {
+      const renameMatch = /^rename from (.+)$/m.exec(patchText);
+      const detectedOldPath = renameMatch?.[1]?.trim();
+      if (detectedOldPath) {
+        resolvedOldPath = resolvedOldPath ?? detectedOldPath;
+        if (resolvedOldBlob === undefined) {
+          resolvedOldBlob = await readGitBlob(repoPath, `HEAD:${detectedOldPath}`);
+        }
+      }
+    }
 
     const oldContent =
-      parsed.isBinary ? undefined : status === 'added' ? '' : headBlob;
+      parsed.isBinary ? undefined : status === 'added' ? '' : resolvedOldBlob;
     const newContent =
       !parsed.isBinary &&
+      status !== 'deleted' &&
       !disk.isBinary &&
       !disk.isTooLarge &&
       (disk.text?.length ?? 0) <= MAX_CONTENT_BYTES
         ? disk.text
-        : undefined;
+        : status === 'deleted' && !parsed.isBinary
+          ? ''
+          : undefined;
 
     return {
       path: gitPath,
-      patch: diffRes.stdout,
+      ...(resolvedOldPath ? { oldPath: resolvedOldPath } : {}),
+      patch: patchText,
       hunks: parsed.hunks,
       oldContent,
       newContent,
@@ -1039,8 +1116,8 @@ export async function getCommitDetail(repoPath: string, sha: string): Promise<Co
 
   const [metaRes, numstatRes, nameStatusRes, status, remoteContainsRes] = await Promise.all([
     runGit(repoPath, ['show', '--no-patch', `--format=${prettyFormat}`, sha]),
-    runGit(repoPath, ['diff-tree', '--no-commit-id', '--numstat', '-r', '-M', '--root', sha]),
-    runGit(repoPath, ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', '--root', sha]),
+    runGit(repoPath, ['diff-tree', '--no-commit-id', '--numstat', '-r', '-M', '--root', '-z', sha]),
+    runGit(repoPath, ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', '--root', '-z', sha]),
     readGitStatus(repoPath, 'branch'),
     runGit(repoPath, ['branch', '-r', '--contains', sha], { allowNonZeroExit: true, readOnly: true }),
   ]);
@@ -1079,7 +1156,7 @@ export async function getCommitDetail(repoPath: string, sha: string): Promise<Co
     throw new Error(`Commit ${sha} not found`);
   }
 
-  const files = parseCommitFilesOutput(numstatRes.stdout, nameStatusRes.stdout);
+  const files = parseDiffFilesOutputZ(numstatRes.stdout, nameStatusRes.stdout);
   return {
     commit: commits[0],
     files,
@@ -1541,10 +1618,43 @@ export async function discardChanges(
   };
 }
 
-export async function createCommit(repoPath: string, summary: string, description = ''): Promise<{ sha: string }> {
+export async function createCommit(
+  repoPath: string,
+  summary: string,
+  description = '',
+  paths?: string[],
+): Promise<{ sha: string }> {
   const cleanSummary = summary.trim();
   if (!cleanSummary) {
     throw new Error('Commit summary is required');
+  }
+
+  if (Array.isArray(paths)) {
+    const normalizedTargets = uniqueSorted(
+      paths.map((filePath) => {
+        const trimmed = filePath.trim();
+        assertSafeRepoPath(repoPath, trimmed);
+        return toGitSlashPath(trimmed);
+      }),
+    );
+    if (normalizedTargets.length === 0) {
+      throw new Error('Select at least one changed file to commit.');
+    }
+
+    const currentStatus = await readGitStatus(repoPath);
+    const targetSet = new Set(normalizedTargets);
+    for (const entry of [...currentStatus.staged, ...currentStatus.unstaged]) {
+      const entryPath = toGitSlashPath(entry.path);
+      if (targetSet.has(entryPath) && entry.oldPath) {
+        const oldGitPath = toGitSlashPath(entry.oldPath);
+        assertSafeRepoPath(repoPath, oldGitPath);
+        targetSet.add(oldGitPath);
+      }
+    }
+
+    // Reset index first so unchecked staged files are never swept into a selective commit.
+    await unstageFiles(repoPath);
+    await runGit(repoPath, ['add', '-A', '--', ...uniqueSorted(targetSet)]);
   }
 
   const args = ['commit', '-m', cleanSummary];
@@ -1818,4 +1928,318 @@ export async function checkoutBranch(repoPath: string, branchName: string, creat
     }
     throw err;
   }
+}
+
+const STASH_REF_PATTERN = /^stash@\{(\d+)\}$/;
+
+export function assertStashRef(ref: string): string {
+  const trimmed = ref.trim();
+  if (!STASH_REF_PATTERN.test(trimmed)) {
+    throw new Error(`Invalid stash reference: ${ref}`);
+  }
+  return trimmed;
+}
+
+function parseStashTitle(rawTitle: string): { branch: string; message: string } {
+  const wipMatch = /^WIP on ([^:]+):\s*(.*)$/.exec(rawTitle);
+  if (wipMatch) {
+    const rawBranch = wipMatch[1].trim();
+    const rest = wipMatch[2].trim();
+    return {
+      branch: rawBranch === '(no branch)' ? 'detached' : rawBranch,
+      message: rest ? `WIP: ${rest}` : rawTitle,
+    };
+  }
+  const customMatch = /^On ([^:]+):\s*(.*)$/.exec(rawTitle);
+  if (customMatch) {
+    const rawBranch = customMatch[1].trim();
+    const rest = customMatch[2].trim();
+    return {
+      branch: rawBranch === '(no branch)' ? 'detached' : rawBranch,
+      message: rest || rawTitle,
+    };
+  }
+  return { branch: '', message: rawTitle };
+}
+
+export async function listStashes(repoPath: string): Promise<StashEntry[]> {
+  const format = `%gd${COMMIT_FIELD_SEP}%H${COMMIT_FIELD_SEP}%aI${COMMIT_FIELD_SEP}%gs${COMMIT_RECORD_SEP}`;
+  const res = await runGit(repoPath, ['stash', 'list', `--format=${format}`], {
+    allowNonZeroExit: true,
+    readOnly: true,
+  });
+  if (res.exitCode !== 0 || !res.stdout.trim()) {
+    return [];
+  }
+
+  const entries: StashEntry[] = [];
+  for (const record of res.stdout.split(COMMIT_RECORD_SEP)) {
+    const trimmed = record.trim();
+    if (!trimmed) continue;
+    const [refRaw = '', shaRaw = '', createdAtRaw = '', ...titleParts] =
+      trimmed.split(COMMIT_FIELD_SEP);
+    const ref = refRaw.trim();
+    const sha = shaRaw.trim();
+    const match = STASH_REF_PATTERN.exec(ref);
+    if (!match || !sha) continue;
+
+    const createdAt = createdAtRaw.trim();
+    const rawTitle = titleParts.join(COMMIT_FIELD_SEP).trim();
+    const { branch, message } = parseStashTitle(rawTitle);
+
+    entries.push({
+      ref,
+      index: Number.parseInt(match[1], 10),
+      sha,
+      shortSha: sha.slice(0, 7),
+      message: message || ref,
+      branch,
+      createdAt,
+      relativeDate: createdAt ? formatRelativeIso(createdAt) : '',
+    });
+  }
+  return entries;
+}
+
+async function resolveStashEntry(repoPath: string, stashRef: string): Promise<StashEntry> {
+  const safeRef = assertStashRef(stashRef);
+  const stashes = await listStashes(repoPath);
+  const match = stashes.find((entry) => entry.ref === safeRef);
+  if (!match) {
+    throw new Error(`Stash ${safeRef} not found`);
+  }
+  return match;
+}
+
+export async function getStashDetail(repoPath: string, stashRef: string): Promise<StashDetail> {
+  const stash = await resolveStashEntry(repoPath, stashRef);
+  const [numstatRes, nameStatusRes] = await Promise.all([
+    runGit(
+      repoPath,
+      ['stash', 'show', '--include-untracked', '-M', '--numstat', '-z', stash.ref],
+      { allowNonZeroExit: true, readOnly: true },
+    ),
+    runGit(
+      repoPath,
+      ['stash', 'show', '--include-untracked', '-M', '--name-status', '-z', stash.ref],
+      { allowNonZeroExit: true, readOnly: true },
+    ),
+  ]);
+
+  const files = parseDiffFilesOutputZ(numstatRes.stdout, nameStatusRes.stdout);
+  return { stash, files };
+}
+
+export async function getStashFileDiff(
+  repoPath: string,
+  stashRef: string,
+  filePath: string,
+  contextLines = 3,
+  oldPath?: string,
+): Promise<DiffPayload> {
+  const stash = await resolveStashEntry(repoPath, stashRef);
+  assertSafeRepoPath(repoPath, filePath);
+  const gitPath = toGitSlashPath(filePath);
+  let gitOldPath: string | undefined;
+  if (oldPath) {
+    assertSafeRepoPath(repoPath, oldPath);
+    gitOldPath = toGitSlashPath(oldPath);
+  }
+
+  const lang = inferLanguageFromPath(gitPath);
+  const ctx = Math.max(0, Math.min(contextLines, 50));
+  const diffPaths = gitOldPath && gitOldPath !== gitPath ? [gitPath, gitOldPath] : [gitPath];
+
+  const [diffRes, blobs] = await Promise.all([
+    runGit(
+      repoPath,
+      ['diff', '--no-color', '-M', `--unified=${ctx}`, `${stash.ref}^1`, stash.ref, '--', ...diffPaths],
+      { allowNonZeroExit: true, readOnly: true },
+    ),
+    readGitBlobsBatch(repoPath, [
+      `${stash.ref}^1:${gitOldPath ?? gitPath}`,
+      `${stash.ref}:${gitPath}`,
+    ]),
+  ]);
+
+  if (diffRes.stdout.trim()) {
+    const patchText = selectSingleFilePatch(diffRes.stdout, gitPath);
+    const parsed = parseUnifiedPatch(patchText);
+    const status = inferPatchFileStatus(patchText);
+
+    let [oldBlob, newBlob] = blobs;
+    let resolvedOldPath = status === 'added' || status === 'deleted' ? undefined : gitOldPath;
+    if (status === 'renamed') {
+      const renameMatch = /^rename from (.+)$/m.exec(patchText);
+      const detectedOldPath = renameMatch?.[1]?.trim();
+      if (detectedOldPath) {
+        resolvedOldPath = resolvedOldPath ?? detectedOldPath;
+        if (oldBlob === undefined) {
+          oldBlob = await readGitBlob(repoPath, `${stash.ref}^1:${detectedOldPath}`);
+        }
+      }
+    }
+
+    return {
+      path: gitPath,
+      ...(resolvedOldPath ? { oldPath: resolvedOldPath } : {}),
+      patch: patchText,
+      hunks: parsed.hunks,
+      oldContent: parsed.isBinary ? undefined : status === 'added' ? '' : oldBlob,
+      newContent: parsed.isBinary ? undefined : status === 'deleted' ? '' : newBlob,
+      lang,
+      isBinary: parsed.isBinary,
+      isTooLarge: parsed.lineCount > 4500,
+      lineCount: parsed.lineCount,
+      additions: parsed.additions,
+      deletions: parsed.deletions,
+      status,
+    };
+  }
+
+  // Untracked files saved via `git stash push -u` reside in the 3rd parent (`^3`).
+  const p3Check = await runGit(repoPath, ['rev-parse', '--verify', `${stash.ref}^3`], {
+    allowNonZeroExit: true,
+    readOnly: true,
+  });
+  if (p3Check.exitCode === 0) {
+    const [p3DiffRes, p3Blob] = await Promise.all([
+      runGit(
+        repoPath,
+        [
+          'diff-tree',
+          '--no-commit-id',
+          '-p',
+          '--no-color',
+          '--root',
+          `--unified=${ctx}`,
+          `${stash.ref}^3`,
+          '--',
+          gitPath,
+        ],
+        { allowNonZeroExit: true, readOnly: true },
+      ),
+      readGitBlob(repoPath, `${stash.ref}^3:${gitPath}`),
+    ]);
+
+    if (p3DiffRes.stdout.trim()) {
+      const parsedP3 = parseUnifiedPatch(p3DiffRes.stdout);
+      return {
+        path: gitPath,
+        patch: p3DiffRes.stdout,
+        hunks: parsedP3.hunks,
+        oldContent: parsedP3.isBinary ? undefined : '',
+        newContent: parsedP3.isBinary ? undefined : p3Blob,
+        lang,
+        isBinary: parsedP3.isBinary,
+        isTooLarge: parsedP3.lineCount > 4500,
+        lineCount: parsedP3.lineCount,
+        additions: parsedP3.additions,
+        deletions: parsedP3.deletions,
+        status: 'untracked',
+      };
+    }
+  }
+
+  return {
+    path: gitPath,
+    patch: '',
+    hunks: [],
+    lang,
+    isBinary: false,
+    isTooLarge: false,
+    lineCount: 0,
+    additions: 0,
+    deletions: 0,
+    status: 'modified',
+    note: 'No diff lines found for this file in the selected stash.',
+  };
+}
+
+export interface CreateStashOptions {
+  message?: string;
+  includeUntracked?: boolean;
+  keepIndex?: boolean;
+  paths?: string[];
+}
+
+export async function createStash(
+  repoPath: string,
+  options: CreateStashOptions = {},
+): Promise<{ output: string }> {
+  const headCheck = await runGit(repoPath, ['rev-parse', '--verify', 'HEAD'], {
+    allowNonZeroExit: true,
+    readOnly: true,
+  });
+  if (headCheck.exitCode !== 0) {
+    throw new Error('Cannot stash changes before the repository has at least one commit.');
+  }
+
+  const args = ['stash', 'push'];
+  if (options.includeUntracked) {
+    args.push('--include-untracked');
+  }
+  if (options.keepIndex) {
+    args.push('--keep-index');
+  }
+
+  const cleanMessage = (options.message ?? '').replace(/[\0\r\n]+/g, ' ').trim();
+  if (cleanMessage) {
+    args.push('-m', cleanMessage);
+  }
+
+  const rawPaths = Array.isArray(options.paths) ? options.paths : [];
+  if (rawPaths.length > 0) {
+    const safePaths = rawPaths.map((filePath) => {
+      assertSafeRepoPath(repoPath, filePath);
+      return toGitSlashPath(filePath);
+    });
+    args.push('--', ...safePaths);
+  }
+
+  const res = await runGit(repoPath, args);
+  const output = `${res.stdout}\n${res.stderr}`.trim();
+  if (output.includes('No local changes to save')) {
+    throw new Error(
+      options.includeUntracked
+        ? 'No local changes to stash.'
+        : 'No tracked changes to stash. Enable "Include untracked files" to stash new files.',
+    );
+  }
+
+  invalidateRepoCodeCache(repoPath);
+  return { output: output || 'Saved working directory and index state.' };
+}
+
+export async function applyStash(
+  repoPath: string,
+  stashRef: string,
+  options: { pop?: boolean } = {},
+): Promise<{ output: string }> {
+  const stash = await resolveStashEntry(repoPath, stashRef);
+  const subcommand = options.pop ? 'pop' : 'apply';
+  try {
+    const res = await runGit(repoPath, ['stash', subcommand, stash.ref]);
+    return {
+      output:
+        `${res.stdout}\n${res.stderr}`.trim() ||
+        `${options.pop ? 'Popped' : 'Applied'} ${stash.ref}.`,
+    };
+  } catch (err) {
+    if (err instanceof GitCommandError) {
+      const details = `${err.stderr}\n${err.stdout}`.trim() || err.message;
+      throw new Error(details);
+    }
+    throw err;
+  } finally {
+    invalidateRepoCodeCache(repoPath);
+  }
+}
+
+export async function dropStash(repoPath: string, stashRef: string): Promise<{ output: string }> {
+  const stash = await resolveStashEntry(repoPath, stashRef);
+  const res = await runGit(repoPath, ['stash', 'drop', stash.ref]);
+  return {
+    output: `${res.stdout}\n${res.stderr}`.trim() || `Dropped ${stash.ref}.`,
+  };
 }

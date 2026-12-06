@@ -9,7 +9,7 @@
 
 ## 1. Project Identity & Core Goals
 
-**GitDock Web** is a mobile-first web companion for GitHub Desktop–style workflows: inspecting **unstaged**, **untracked**, **staged**, **conflicted**, and **verified pushed vs. unpushed** diffs over LAN or Tailscale without touching privileged web ports (`80` / `443`). Users can also **discard uncommitted changes** (per file, staged files, or the whole working tree with optional untracked cleanup) and **uncommit** local commits with a read-only preview before any history rewrite.
+**GitDock Web** is a mobile-first web companion for GitHub Desktop–style workflows: inspecting **unstaged**, **untracked**, **staged**, **stashed**, **conflicted**, and **verified pushed vs. unpushed** diffs over LAN or Tailscale without touching privileged web ports (`80` / `443`). Users can also **stash/apply/pop/drop** changes, **discard uncommitted changes** (per file, staged files, or the whole working tree with optional untracked cleanup), and **uncommit** local commits with a read-only preview before any history rewrite.
 
 - **Zero-Build Native TypeScript Backend**: Node.js `>= 22.18` / `26.x` runs `.ts` directly (`node src/server/index.ts`, `node scripts/dev.ts`, `node --test`).
 - **Single-Port Production & Coordinated Dev Runner**: Production (`npm start`) serves `/api/*` and `dist/client` from one unprivileged port (`7745` default). Dev (`npm run dev`) coordinates `--watch` backend and Vite HMR (`5173` default) with dynamic conflict-free port resolution.
@@ -108,7 +108,7 @@ git-web/
 │   └── client/
 │       ├── main.tsx / index.css / api.ts / App.tsx
 │       └── components/
-│           ├── ChangesTab.tsx        # File staging, discard, 4-type commit composer, diff host
+│           ├── ChangesTab.tsx        # Unified GitHub Desktop-style Changes + checkboxes, collapsible Changes/Stashed sections, discard, 4-type commit composer, diff host
 │           ├── CodeTab.tsx           # VS Code-style explorer shell, source & diff preview
 │           ├── CodeExplorer.tsx      # Collapsible folder tree, search results, M/A markers
 │           ├── HistoryTab.tsx        # Commit history, commit-type badges, uncommit, `ls-remote` verify
@@ -128,7 +128,7 @@ git-web/
 
 - **Auth & System**: `GET /api/health`, `GET /api/auth/session`, `POST /api/auth/pair`, `GET /api/network`, `GET /api/fs/browse` (`?path=&nearest=1&hidden=1`)
 - **Repositories**: `GET /api/repos`, `POST /api/repos`, `DELETE /api/repos/:id`
-- **Working Tree & Commits**: `GET /api/repos/:id/status`, `GET /api/repos/:id/tree` (flat file list + working/HEAD metadata; UI marks working M/A only), `GET /api/repos/:id/file` (`?path=`, cached source content with index/HEAD fallback), `GET /api/repos/:id/diff` (`?path=&section=&context=&hint=untracked`), `POST /api/repos/:id/stage|unstage|commit`, `POST /api/repos/:id/discard` (`{ path }`, `{ paths: [] }`, or `{ includeUntracked: true }` for a whole-tree discard), `GET /api/repos/:id/commits`, `GET /api/repos/:id/commits/:sha`, `GET /api/repos/:id/commits/:sha/diff`, `GET /api/repos/:id/commits/:sha/uncommit-preview`, `POST /api/repos/:id/commits/:sha/uncommit` (`{ mode: 'soft' | 'mixed', confirmPushed }`)
+- **Working Tree, Stashes & Commits**: `GET /api/repos/:id/status`, `GET /api/repos/:id/tree` (flat file list + working/HEAD metadata; UI marks working M/A only), `GET /api/repos/:id/file` (`?path=`, cached source content with index/HEAD fallback), `GET /api/repos/:id/diff` (`?path=&section=&context=&hint=untracked&base=head|section&oldPath=`), `POST /api/repos/:id/stage|unstage|commit` (`commit` accepts optional `{ paths }` for selective auto-stage commits), `POST /api/repos/:id/discard` (`{ path }`, `{ paths: [] }`, or `{ includeUntracked: true }` for a whole-tree discard), `GET/POST /api/repos/:id/stashes`, `GET/DELETE /api/repos/:id/stashes/:ref`, `GET /api/repos/:id/stashes/:ref/diff`, `POST /api/repos/:id/stashes/:ref/apply` (`{ pop }`), `GET /api/repos/:id/commits`, `GET /api/repos/:id/commits/:sha`, `GET /api/repos/:id/commits/:sha/diff`, `GET /api/repos/:id/commits/:sha/uncommit-preview`, `POST /api/repos/:id/commits/:sha/uncommit` (`{ mode: 'soft' | 'mixed', confirmPushed }`)
 - **Remote & Branches**: `GET /api/repos/:id/remote/verify`, `POST /api/repos/:id/remote/fetch|pull|push`, `GET /api/repos/:id/branches`, `POST /api/repos/:id/branches/checkout`, `GET /api/repos/:id/events` (SSE `connected` / `repo-changed` / `ping`)
 
 ---
@@ -136,7 +136,7 @@ git-web/
 ## 6. Critical Coding Conventions & Gotchas
 
 - **TypeScript (`tsconfig.json`)**: `erasableSyntaxOnly: true` is strict — **never** use `enum`, `namespace`, or constructor parameter properties (`private foo`). Always include `.ts`/`.tsx` extensions in relative imports (`NodeNext`). Keep `src/shared/*` free of Node built-ins and DOM globals.
-- **Security & Process Safety**: Always spawn binaries via `execFile`/`spawn` with `shell: false`. Pass every working-tree file path through `assertSafeRepoPath` (and `assertSafeWorktreeTarget` for disk reads/deletes), validate branch names before `checkoutBranch`, keep ports `< 1024` blocked unless `allowPrivileged` is set, enforce `Host` + CSRF origin/header checks and reverse-proxy spoofing guards in `src/server/auth.ts`, and honor optional `--workspace-root` confinement when configured.
+- **Security & Process Safety**: Always spawn binaries via `execFile`/`spawn` with `shell: false`. Pass every working-tree file path through `assertSafeRepoPath` (and `assertSafeWorktreeTarget` for disk reads/deletes), validate stash refs with `assertStashRef`, validate branch names before `checkoutBranch`, keep ports `< 1024` blocked unless `allowPrivileged` is set, enforce `Host` + CSRF origin/header checks and reverse-proxy spoofing guards in `src/server/auth.ts`, and honor optional `--workspace-root` confinement when configured.
 - **Destructive Git Actions**: `discardChanges` never touches conflicted paths, restores tracked paths from HEAD, and only deletes untracked/new paths when explicitly targeted or opted into via `includeUntracked`. `uncommitCommit` refuses root, merge, detached-HEAD, and non-ancestor commits, and requires `confirmPushed: true` before rewriting local history for commits that exist on a remote-tracking ref — always keep the confirmation UI in front of these endpoints.
 - **Architecture & Socket Gotchas**:
   - Do not call `.unref()` on probe sockets in `isPortAvailable` / `getEphemeralPort`.
@@ -147,7 +147,7 @@ git-web/
   - Keep Git's `untracked` status in the data model for diff/stage/discard decisions, but present new worktree files as `Added` in the badge (GitHub Desktop parity); the tooltip still explains that they are untracked until staged.
   - Code-tab reads use `getRepoTree` / `getRepoFileContent` and bounded `TtlCache` entries. Invalidate through `invalidateRepoCodeCache(repoPath)` after mutating Git operations, and from the SSE watcher for external edits; never cache repository content without a bounded TTL.
   - UI components reset `diffLoading` / `diffError` cleanly whenever `!selected` / `FlatFiles` empties, and client calls flow through `requestJson` in `src/client/api.ts` (which sends `X-GitDock-Request: 1` for anti-CSRF).
-  - Persist the active workspace tab in `localStorage` (`gitdock_active_tab`) with validation against `TabKey`, so a page refresh reopens the same Changes/Code/History/Branches tab.
+  - Persist the active workspace tab in `localStorage` (`gitdock_active_tab`) with validation against `TabKey`, and persist Changes section collapse states (`changes`, `stashed`) in `localStorage` (`gitdock_changes_collapsed_sections`).
 
 ---
 

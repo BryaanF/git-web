@@ -189,6 +189,32 @@ export interface CommitDetail {
   files: CommitChangedFile[];
 }
 
+export interface StashEntry {
+  ref: string;
+  index: number;
+  sha: string;
+  shortSha: string;
+  message: string;
+  branch: string;
+  createdAt: string;
+  relativeDate: string;
+}
+
+export interface StashDetail {
+  stash: StashEntry;
+  files: CommitChangedFile[];
+}
+
+export interface StashListResponse {
+  stashes: StashEntry[];
+}
+
+export interface StashMutationResponse {
+  status: RepoStatusSummary;
+  stashes: StashEntry[];
+  output: string;
+}
+
 export type RemoteVerifyVerdict =
   | 'synced'
   | 'ahead_unpushed'
