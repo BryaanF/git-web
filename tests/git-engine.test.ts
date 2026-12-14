@@ -627,3 +627,73 @@ test('Uncommit: already-pushed commits require explicit confirmation and never t
     await fs.rm(tmpBase, { recursive: true, force: true });
   }
 });
+
+test('SHA-256 repositories: 64-hex commit SHAs work across history, detail, diff, and uncommit preview', async (t) => {
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-sha256-'));
+  const repoPath = path.join(tmpBase, 'repo');
+  const repoEntry = {
+    id: 'sha256',
+    name: 'sha256',
+    path: repoPath,
+    addedAt: new Date().toISOString(),
+  };
+
+  try {
+    await fs.mkdir(repoPath, { recursive: true });
+    const init = await runGit(
+      repoPath,
+      ['init', '--object-format=sha256', '--initial-branch=main'],
+      { allowNonZeroExit: true },
+    );
+    if (init.exitCode !== 0) {
+      t.skip('git does not support sha256 object format');
+      return;
+    }
+    await runGit(repoPath, ['config', 'user.name', 'Test User']);
+    await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+
+    await fs.writeFile(path.join(repoPath, 'note.txt'), 'sha256 body\n', 'utf8');
+    await runGit(repoPath, ['add', '-A']);
+    await runGit(repoPath, ['commit', '-m', 'sha256 init']);
+
+    const fullSha = (await runGit(repoPath, ['rev-parse', 'HEAD'])).stdout.trim();
+    assert.match(fullSha, /^[0-9a-f]{64}$/);
+
+    const status = await getRepoStatus(repoEntry);
+    assert.equal(status.headSha, fullSha);
+    assert.equal(status.branch, 'main');
+
+    const history = await getCommitHistory(repoPath, 10, 0);
+    assert.equal(history.commits.length, 1);
+    assert.equal(history.commits[0]!.sha, fullSha);
+    assert.equal(history.commits[0]!.shortSha.length, 7);
+
+    const detail = await getCommitDetail(repoPath, fullSha);
+    assert.equal(detail.commit.sha, fullSha);
+    assert.deepEqual(
+      detail.files.map((file) => file.path),
+      ['note.txt'],
+    );
+
+    const abbreviated = await getCommitDetail(repoPath, fullSha.slice(0, 12));
+    assert.equal(abbreviated.commit.sha, fullSha);
+
+    const diff = await getCommitFileDiff(repoPath, fullSha, 'note.txt');
+    assert.ok(diff.patch.length > 0);
+    assert.ok(diff.additions > 0);
+
+    const preview = await getUncommitPreview(repoPath, fullSha);
+    assert.equal(preview.sha, fullSha);
+    assert.equal(preview.isRoot, true);
+
+    for (const invalid of ['abc', `${fullSha}a`, 'z'.repeat(64)]) {
+      await assert.rejects(() => getCommitDetail(repoPath, invalid), /Invalid commit SHA/);
+      await assert.rejects(
+        () => getCommitFileDiff(repoPath, invalid, 'note.txt'),
+        /Invalid commit SHA/,
+      );
+    }
+  } finally {
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});

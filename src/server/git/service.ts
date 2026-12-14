@@ -41,11 +41,11 @@ const MAX_CONTENT_BYTES = 180 * 1024;
 const MAX_CACHED_FILE_BYTES = 256 * 1024;
 
 /**
- * Commit SHAs are matched by prefix: 40 hex chars for SHA-1 repositories and
- * abbreviated forms down to 4 chars. This is the single source of truth for
- * Git-facing commit SHA checks.
+ * Commit SHAs are matched by prefix: 40 hex chars for SHA-1 repositories, 64 for
+ * SHA-256 repositories (`git init --object-format=sha256`), and abbreviated forms down
+ * to 4 chars. This is the single source of truth for Git-facing commit SHA checks.
  */
-const COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,40}$/;
+const COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,64}$/;
 
 function assertCommitSha(sha: string): string {
   const trimmed = sha.trim();
