@@ -37,6 +37,9 @@ const BranchesTab = lazy(() =>
 const RepoModal = lazy(() =>
   import('./components/RepoModal.tsx').then((m) => ({ default: m.RepoModal })),
 );
+const BranchSwitcher = lazy(() =>
+  import('./components/BranchSwitcher.tsx').then((m) => ({ default: m.BranchSwitcher })),
+);
 const ConnectModal = lazy(() =>
   import('./components/ConnectModal.tsx').then((m) => ({ default: m.ConnectModal })),
 );
@@ -75,6 +78,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [repoModalOpen, setRepoModalOpen] = useState(false);
+  const [branchSwitcherOpen, setBranchSwitcherOpen] = useState(false);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [networkInfo, setNetworkInfo] = useState<ServerNetworkInfo | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
@@ -109,6 +113,7 @@ export function App() {
 
       setActiveRepoId(matched.id);
       localStorage.setItem('gitdock_active_repo', matched.id);
+      setBranches([]);
       const nextStatus = await api.getStatus(matched.id);
       setStatus(nextStatus);
       setAuthNeeded(false);
@@ -170,11 +175,22 @@ export function App() {
     }
   }, [activeRepoId]);
 
+  const handleCheckoutBranch = useCallback(
+    async (branch: string, create: boolean) => {
+      if (!activeRepoId) return;
+      const res = await api.checkoutBranch(activeRepoId, branch, create);
+      setStatus(res.status);
+      setRefreshTick((t) => t + 1);
+      await loadBranches();
+    },
+    [activeRepoId, loadBranches],
+  );
+
   useEffect(() => {
-    if (tab === 'branches' && activeRepoId) {
+    if ((tab === 'branches' || branchSwitcherOpen) && activeRepoId) {
       void loadBranches();
     }
-  }, [tab, activeRepoId, loadBranches, refreshTick]);
+  }, [tab, branchSwitcherOpen, activeRepoId, loadBranches, refreshTick]);
 
   // Live SSE updates when files or git refs change on PC
   useEffect(() => {
@@ -231,6 +247,8 @@ export function App() {
   };
 
   const handleSelectRepo = async (id: string) => {
+    setBranchSwitcherOpen(false);
+    setBranches([]);
     setActiveRepoId(id);
     localStorage.setItem('gitdock_active_repo', id);
     setRefreshing(true);
@@ -306,7 +324,7 @@ export function App() {
             isWideView ? 'sm:px-4' : 'sm:px-5'
           }`}
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden">
             <button
               type="button"
               onClick={() => setRepoModalOpen(true)}
@@ -318,19 +336,28 @@ export function App() {
                   {status?.repo.name ?? 'Select Repo'}
                 </div>
               </div>
-              {status && (
-                <span className="hidden rounded-md bg-[#21262d] px-1.5 py-0.5 font-mono text-[11px] text-[#8b949e] sm:inline-block">
-                  {status.branch}
-                </span>
-              )}
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8b949e]" />
             </button>
 
             {status && (
-              <div className="flex items-center gap-1 text-[11px] font-medium">
-                <span className="rounded-md bg-[#161b22] px-2 py-1 font-mono text-[#8b949e] sm:hidden">
+              <button
+                type="button"
+                onClick={() => setBranchSwitcherOpen(true)}
+                aria-haspopup="dialog"
+                aria-expanded={branchSwitcherOpen}
+                title="Switch branch"
+                className="flex min-w-0 items-center gap-1.5 rounded-xl border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-left hover:border-[#484f58] active:scale-[0.99]"
+              >
+                <GitBranch className="h-4 w-4 shrink-0 text-emerald-400" />
+                <span className="max-w-[7rem] min-w-0 truncate font-mono text-xs text-[#e6edf3] sm:max-w-[14rem] sm:text-sm">
                   {status.branch}
                 </span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8b949e]" />
+              </button>
+            )}
+
+            {status && (
+              <div className="flex shrink-0 items-center gap-1 text-[11px] font-medium">
                 {status.ahead > 0 && (
                   <span className="rounded-md bg-amber-500/15 px-1.5 py-1 text-amber-300">
                     ↑{status.ahead}
@@ -562,6 +589,7 @@ export function App() {
                   refreshTick={refreshTick}
                   onStatusUpdated={handleStatusUpdated}
                   onOpenChanges={() => setTab('changes')}
+                  onOpenBranches={() => setTab('branches')}
                 />
               </Suspense>
             )}
@@ -574,15 +602,12 @@ export function App() {
                 }
               >
                 <BranchesTab
+                  repoId={status.repo.id}
                   branches={branches}
                   loading={branchesLoading}
                   onRefresh={() => void loadBranches()}
-                  onCheckout={async (branch, create) => {
-                    const res = await api.checkoutBranch(status.repo.id, branch, create);
-                    setStatus(res.status);
-                    setRefreshTick((t) => t + 1);
-                    await loadBranches();
-                  }}
+                  onCheckout={handleCheckoutBranch}
+                  onStatusUpdated={handleStatusUpdated}
                 />
               </Suspense>
             )}
@@ -665,6 +690,19 @@ export function App() {
             onAdd={handleAddRepo}
             onRemove={handleRemoveRepo}
             onClose={() => setRepoModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {branchSwitcherOpen && (
+        <Suspense fallback={null}>
+          <BranchSwitcher
+            open={branchSwitcherOpen}
+            branches={branches}
+            loading={branchesLoading}
+            onRefresh={() => void loadBranches()}
+            onCheckout={(b) => handleCheckoutBranch(b, false)}
+            onClose={() => setBranchSwitcherOpen(false)}
           />
         </Suspense>
       )}

@@ -12,6 +12,7 @@ import { parseUnifiedPatch } from '../src/server/git/parsers.ts';
 import { runGit } from '../src/server/git/runner.ts';
 import { getRepoStatus, getWorkingFileDiff, stageFiles } from '../src/server/git/service.ts';
 import type {
+  BranchItem,
   CommitDetail,
   DiffPayload,
   RepoStatusSummary,
@@ -640,6 +641,89 @@ test('HistoryTab CommitDetailPanel renders changed files and code diff side by s
 
     assert.ok(mobileDiffHtml.includes('aria-label="Back to files"'), 'Expected mobile drilldown back button');
     assert.ok(mobileDiffHtml.includes('hidden lg:flex'), 'Expected mobile file list hidden during file diff drilldown');
+  } finally {
+    await viteServer.close();
+  }
+});
+
+test('BranchSwitcher renders local branches only, marks the current branch, and hides when closed', async () => {
+  const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const viteServer = await createViteServer({
+    root: projectRoot,
+    logLevel: 'silent',
+    appType: 'custom',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+
+  try {
+    const { BranchSwitcher } = (await viteServer.ssrLoadModule(
+      '/src/client/components/BranchSwitcher.tsx',
+    )) as typeof import('../src/client/components/BranchSwitcher.tsx');
+
+    const branches: BranchItem[] = [
+      {
+        name: 'main',
+        shortName: 'main',
+        isCurrent: true,
+        isRemote: false,
+        ahead: 2,
+        behind: 1,
+        lastCommitSha: 'abc1234',
+        lastCommitSubject: 'chore: init',
+        lastCommitDate: '1m ago',
+      },
+      {
+        name: 'feature/x',
+        shortName: 'feature/x',
+        isCurrent: false,
+        isRemote: false,
+        ahead: 0,
+        behind: 0,
+        lastCommitSha: 'def5678',
+        lastCommitSubject: 'features: work',
+        lastCommitDate: '2m ago',
+      },
+      {
+        name: 'origin/main',
+        shortName: 'origin/main',
+        isCurrent: false,
+        isRemote: true,
+        lastCommitSha: 'abc1234',
+        lastCommitSubject: 'chore: init',
+        lastCommitDate: '1m ago',
+      },
+    ];
+
+    const closedHtml = renderToStaticMarkup(
+      React.createElement(BranchSwitcher, {
+        open: false,
+        branches,
+        loading: false,
+        onRefresh: () => {},
+        onCheckout: async () => {},
+        onClose: () => {},
+      }),
+    );
+    assert.equal(closedHtml, '', 'Expected no markup while the switcher is closed');
+
+    const openHtml = renderToStaticMarkup(
+      React.createElement(BranchSwitcher, {
+        open: true,
+        branches,
+        loading: false,
+        onRefresh: () => {},
+        onCheckout: async () => {},
+        onClose: () => {},
+      }),
+    );
+    assert.ok(openHtml.includes('role="dialog"'));
+    assert.ok(openHtml.includes('Switch Branch'));
+    assert.ok(openHtml.includes('Find branch...'));
+    assert.ok(openHtml.includes('feature/x'));
+    assert.ok(openHtml.includes('Current'));
+    assert.equal(openHtml.includes('origin/main'), false, 'Expected remote branches to be hidden');
+    assert.ok(openHtml.includes('aria-label="Refresh branches"'));
   } finally {
     await viteServer.close();
   }

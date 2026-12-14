@@ -45,6 +45,20 @@ export interface RepoStatusSummary {
   lastRefreshedAt: string;
 }
 
+export interface RemoteInfo {
+  name: string;
+  fetchUrl: string;
+  pushUrl: string;
+}
+
+export interface RemotesResponse {
+  remotes: RemoteInfo[];
+}
+
+export interface RemoteMutationResponse extends RemotesResponse {
+  status: RepoStatusSummary;
+}
+
 export interface DiffPayload {
   path: string;
   oldPath?: string;

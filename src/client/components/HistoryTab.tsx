@@ -9,6 +9,7 @@ import {
   CloudCheck,
   Copy,
   GitCommitHorizontal,
+  Link2,
   RefreshCw,
   ShieldAlert,
   Undo2,
@@ -435,6 +436,7 @@ interface HistoryTabProps {
   refreshTick: number;
   onStatusUpdated: (status: RepoStatusSummary) => void;
   onOpenChanges?: () => void;
+  onOpenBranches?: () => void;
 }
 
 export function HistoryTab({
@@ -443,6 +445,7 @@ export function HistoryTab({
   refreshTick,
   onStatusUpdated,
   onOpenChanges,
+  onOpenBranches,
 }: HistoryTabProps) {
   const [commits, setCommits] = useState<CommitSummary[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -850,6 +853,16 @@ export function HistoryTab({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {!status.hasRemote && onOpenBranches && (
+              <button
+                type="button"
+                onClick={onOpenBranches}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 lg:rounded-lg lg:py-1"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                Add Upstream Remote
+              </button>
+            )}
             <button
               type="button"
               disabled={!status.hasRemote || remoteBusy !== null}

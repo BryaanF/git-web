@@ -9,6 +9,9 @@ Mobile-first web companion for GitHub Desktop workflows — inspect **whole repo
 - **Stash** uncommitted work (with optional message and untracked files), inspect stashed file diffs, and **Pop**, **Apply**, or **Drop** saved stashes.
 - **Discard** uncommitted changes per file (staged or unstaged) or across the whole working tree. Untracked and newly added files are only deleted after an explicit opt-in.
 - **Uncommit** local commits with a read-only preview: `soft` keeps the fixes staged, `mixed` leaves them unstaged. Root/merge/detached-HEAD commits are refused, and commits already on a remote require explicit confirmation.
+- **Switch branches anywhere** from the sticky top bar: tap the branch button beside the repository switcher to search and checkout a local branch without leaving the current tab.
+- **Manage upstream remotes** from the Branches tab: list configured remotes with their URLs, add a new one (for example `origin` or `upstream`), edit its URL, or remove it — backed by native `git remote` commands with validated names and URLs.
+- **Manage branch upstreams** from the same tab: every local branch shows its upstream (for example `origin/main`) or `No upstream`; set or change it to any existing remote-tracking branch, or unset it. When local `main` is missing but a remote `main` exists, create `main` tracked to `origin/main` (or the first `<remote>/main`) — `main` is the default, not `master`.
 
 ## Prerequisites
 

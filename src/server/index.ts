@@ -11,10 +11,12 @@ import { createAuthManager, setAuthCookie, type AuthManager } from './auth.ts';
 import { browseDirectories } from './fs/browse.ts';
 import { GitCommandError } from './git/runner.ts';
 import {
+  addRemote,
   applyStash,
   checkoutBranch,
   createCommit,
   createStash,
+  createTrackingBranch,
   discardChanges,
   dropStash,
   fetchRemote,
@@ -30,11 +32,16 @@ import {
   getWorkingFileDiff,
   invalidateRepoCodeCache,
   listBranches,
+  listRemotes,
   listStashes,
   pullBranch,
   pushBranch,
+  removeRemote,
+  setBranchUpstream,
+  setRemoteUrl,
   stageFiles,
   uncommitCommit,
+  unsetBranchUpstream,
   unstageFiles,
   verifyRemoteSync,
 } from './git/service.ts';
@@ -698,6 +705,58 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
     }
   });
 
+  app.get('/api/repos/:id/remotes', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const remotes = await listRemotes(repo.path);
+      return c.json({ remotes });
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.post('/api/repos/:id/remotes', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const body = (await c.req.json().catch(() => ({}))) as { name?: string; url?: string };
+      await addRemote(repo.path, body.name ?? '', body.url ?? '');
+      const remotes = await listRemotes(repo.path);
+      const status = await getRepoStatus(repo);
+      return c.json({ remotes, status });
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.patch('/api/repos/:id/remotes/:name', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const body = (await c.req.json().catch(() => ({}))) as { url?: string };
+      await setRemoteUrl(repo.path, c.req.param('name'), body.url ?? '');
+      const remotes = await listRemotes(repo.path);
+      const status = await getRepoStatus(repo);
+      return c.json({ remotes, status });
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.delete('/api/repos/:id/remotes/:name', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      await removeRemote(repo.path, c.req.param('name'));
+      const remotes = await listRemotes(repo.path);
+      const status = await getRepoStatus(repo);
+      return c.json({ remotes, status });
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
   app.get('/api/repos/:id/branches', async (c) => {
     try {
       const repo = resolveRepo(c.req.param('id'));
@@ -714,6 +773,45 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
       const repo = resolveRepo(c.req.param('id'));
       const body = (await c.req.json()) as { branch?: string; create?: boolean };
       await checkoutBranch(repo.path, body.branch ?? '', Boolean(body.create));
+      const status = await getRepoStatus(repo);
+      return c.json({ status });
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.post('/api/repos/:id/branches/upstream', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const body = (await c.req.json().catch(() => ({}))) as { branch?: string; upstream?: string };
+      await setBranchUpstream(repo.path, body.branch ?? '', body.upstream ?? '');
+      const status = await getRepoStatus(repo);
+      return c.json({ status });
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.delete('/api/repos/:id/branches/upstream', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const body = (await c.req.json().catch(() => ({}))) as { branch?: string };
+      await unsetBranchUpstream(repo.path, body.branch ?? '');
+      const status = await getRepoStatus(repo);
+      return c.json({ status });
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.post('/api/repos/:id/branches/track', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const body = (await c.req.json().catch(() => ({}))) as { branch?: string; upstream?: string };
+      await createTrackingBranch(repo.path, body.branch ?? '', body.upstream ?? '');
       const status = await getRepoStatus(repo);
       return c.json({ status });
     } catch (err) {

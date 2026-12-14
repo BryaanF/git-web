@@ -14,7 +14,7 @@
 - **Zero-Build Native TypeScript Backend**: Node.js `>= 22.18` / `26.x` runs `.ts` directly (`node src/server/index.ts`, `node scripts/dev.ts`, `node --test`).
 - **Single-Port Production & Coordinated Dev Runner**: Production (`npm start`) serves `/api/*` and `dist/client` from one unprivileged port (`7745` default). Dev (`npm run dev`) coordinates `--watch` backend and Vite HMR (`5173` default) with dynamic conflict-free port resolution.
 - **Native Git CLI Engine**: Shells out via `execFile('git', ..., { shell: false })` with `-c core.quotepath=false` and bounded per-repo concurrency (`MAX_CONCURRENT_PER_REPO = 4`).
-- **Mobile-First Diff UI**: React 19 + Tailwind CSS v4 + `@git-diff-view/react` defaulting to `Unified` + word-wrap on mobile (`Split` available on desktop).
+- **Mobile-First Diff UI**: React 19 + Tailwind CSS v4 + `@git-diff-view/react` defaulting to `Unified` + word-wrap on mobile (`Split` available on desktop). The sticky top app bar keeps a one-tap local branch switcher beside the repository switcher on every tab, on mobile and desktop.
 - **Code Tab**: VS Code-style collapsible folder explorer with search and All/Changed & Added/Changed/Added filters (filter choice persists in `localStorage`). Changed/added working-tree files receive colored names + M/A marks; unchanged files stay default, and ancestor folders show a subtle dot/count summary instead of file-like badges. Source preview marks added/modified lines and shows deleted lines inline with their previous code against HEAD, defaults to word-wrap, and adds a VS Code-style change overview ruler beside the scrollbar, plus working/last-commit diff views. Tree and file reads are cached server-side (bounded TTL) and client-side; folders/search results render in bounded chunks so large repos stay responsive.
 
 ---
@@ -112,11 +112,12 @@ git-web/
 │           ├── CodeTab.tsx           # VS Code-style explorer shell, source & diff preview
 │           ├── CodeExplorer.tsx      # Collapsible folder tree, search results, M/A markers
 │           ├── HistoryTab.tsx        # Commit history, commit-type badges, uncommit, `ls-remote` verify
-│           ├── BranchesTab.tsx       # Local/remote branch management
+│           ├── BranchesTab.tsx       # Local/remote branch management, upstream tracking set/unset, create tracked `main`
 │           ├── MobileDiffViewer.tsx  # `@git-diff-view/react` unified/split/raw viewer
 │           ├── UncommitDialog.tsx    # Shared safe uncommit preview + confirmation modal
 │           ├── FolderBrowser.tsx     # Interactive host folder & `.git` picker widget
 │           ├── RepoModal.tsx         # Add/switch/remove repositories modal
+│           ├── BranchSwitcher.tsx    # Global sticky-header modal to checkout a local branch
 │           ├── ConnectModal.tsx      # QR pairing, LAN & Tailscale HTTPS modal
 │           └── StatusBadge.tsx       # `FileStatusBadge`, `PushStateBadge`, `CommitTypeBadge`
 └── tests/                            # Native `node --test` unit, HTTP, diff, and SLA suites
@@ -129,7 +130,7 @@ git-web/
 - **Auth & System**: `GET /api/health`, `GET /api/auth/session`, `POST /api/auth/pair`, `GET /api/network`, `GET /api/fs/browse` (`?path=&nearest=1&hidden=1`)
 - **Repositories**: `GET /api/repos`, `POST /api/repos`, `DELETE /api/repos/:id`
 - **Working Tree, Stashes & Commits**: `GET /api/repos/:id/status`, `GET /api/repos/:id/tree` (flat file list + working/HEAD metadata; UI marks working M/A only), `GET /api/repos/:id/file` (`?path=`, cached source content with index/HEAD fallback), `GET /api/repos/:id/diff` (`?path=&section=&context=&hint=untracked&base=head|section&oldPath=`), `POST /api/repos/:id/stage|unstage|commit` (`commit` accepts optional `{ paths }` for selective auto-stage commits), `POST /api/repos/:id/discard` (`{ path }`, `{ paths: [] }`, or `{ includeUntracked: true }` for a whole-tree discard), `GET/POST /api/repos/:id/stashes`, `GET/DELETE /api/repos/:id/stashes/:ref`, `GET /api/repos/:id/stashes/:ref/diff`, `POST /api/repos/:id/stashes/:ref/apply` (`{ pop }`), `GET /api/repos/:id/commits`, `GET /api/repos/:id/commits/:sha`, `GET /api/repos/:id/commits/:sha/diff`, `GET /api/repos/:id/commits/:sha/uncommit-preview`, `POST /api/repos/:id/commits/:sha/uncommit` (`{ mode: 'soft' | 'mixed', confirmPushed }`)
-- **Remote & Branches**: `GET /api/repos/:id/remote/verify`, `POST /api/repos/:id/remote/fetch|pull|push`, `GET /api/repos/:id/branches`, `POST /api/repos/:id/branches/checkout`, `GET /api/repos/:id/events` (SSE `connected` / `repo-changed` / `ping`)
+- **Remote & Branches**: `GET /api/repos/:id/remote/verify`, `POST /api/repos/:id/remote/fetch|pull|push`, `GET/POST /api/repos/:id/remotes`, `PATCH/DELETE /api/repos/:id/remotes/:name` (list/add/update/remove upstream remote URL), `GET /api/repos/:id/branches`, `POST /api/repos/:id/branches/checkout`, `POST/DELETE /api/repos/:id/branches/upstream` (set/clear a local branch's remote-tracking upstream), `POST /api/repos/:id/branches/track` (create a tracking branch, e.g. local `main` from `origin/main`), `GET /api/repos/:id/events` (SSE `connected` / `repo-changed` / `ping`)
 
 ---
 

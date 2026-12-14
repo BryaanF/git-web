@@ -11,6 +11,7 @@ import type {
   DiffPayload,
   DiscardResult,
   FileChangeStatus,
+  RemoteInfo,
   RemoteVerifyResult,
   RepoEntry,
   RepoFileContent,
@@ -38,6 +39,21 @@ import { readGitStatus } from './status.ts';
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_CONTENT_BYTES = 180 * 1024;
 const MAX_CACHED_FILE_BYTES = 256 * 1024;
+
+/**
+ * Commit SHAs are matched by prefix: 40 hex chars for SHA-1 repositories and
+ * abbreviated forms down to 4 chars. This is the single source of truth for
+ * Git-facing commit SHA checks.
+ */
+const COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,40}$/;
+
+function assertCommitSha(sha: string): string {
+  const trimmed = sha.trim();
+  if (!COMMIT_SHA_PATTERN.test(trimmed)) {
+    throw new Error('Invalid commit SHA');
+  }
+  return trimmed;
+}
 
 interface CachedRepoFile {
   signature: string;
@@ -1108,18 +1124,16 @@ export async function getCommitHistory(
 }
 
 export async function getCommitDetail(repoPath: string, sha: string): Promise<CommitDetail> {
-  if (!/^[0-9a-fA-F]{4,40}$/.test(sha)) {
-    throw new Error('Invalid commit SHA');
-  }
+  const requestedSha = assertCommitSha(sha);
 
   const prettyFormat = `%H${COMMIT_FIELD_SEP}%an${COMMIT_FIELD_SEP}%ae${COMMIT_FIELD_SEP}%aI${COMMIT_FIELD_SEP}%P${COMMIT_FIELD_SEP}%D${COMMIT_FIELD_SEP}%s${COMMIT_FIELD_SEP}%b${COMMIT_RECORD_SEP}`;
 
   const [metaRes, numstatRes, nameStatusRes, status, remoteContainsRes] = await Promise.all([
-    runGit(repoPath, ['show', '--no-patch', `--format=${prettyFormat}`, sha]),
-    runGit(repoPath, ['diff-tree', '--no-commit-id', '--numstat', '-r', '-M', '--root', '-z', sha]),
-    runGit(repoPath, ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', '--root', '-z', sha]),
+    runGit(repoPath, ['show', '--no-patch', `--format=${prettyFormat}`, requestedSha]),
+    runGit(repoPath, ['diff-tree', '--no-commit-id', '--numstat', '-r', '-M', '--root', '-z', requestedSha]),
+    runGit(repoPath, ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', '--root', '-z', requestedSha]),
     readGitStatus(repoPath, 'branch'),
-    runGit(repoPath, ['branch', '-r', '--contains', sha], { allowNonZeroExit: true, readOnly: true }),
+    runGit(repoPath, ['branch', '-r', '--contains', requestedSha], { allowNonZeroExit: true, readOnly: true }),
   ]);
 
   const remoteRefsContaining = remoteContainsRes.exitCode === 0
@@ -1131,7 +1145,7 @@ export async function getCommitDetail(repoPath: string, sha: string): Promise<Co
 
   let isRemoteOnly = false;
   if (status.upstream) {
-    const ancestorRes = await runGit(repoPath, ['merge-base', '--is-ancestor', sha, 'HEAD'], {
+    const ancestorRes = await runGit(repoPath, ['merge-base', '--is-ancestor', requestedSha, 'HEAD'], {
       allowNonZeroExit: true,
     });
     if (ancestorRes.exitCode !== 0 && remoteRefsContaining.length > 0) {
@@ -1153,7 +1167,7 @@ export async function getCommitDetail(repoPath: string, sha: string): Promise<Co
   });
 
   if (commits.length === 0) {
-    throw new Error(`Commit ${sha} not found`);
+    throw new Error(`Commit ${requestedSha} not found`);
   }
 
   const files = parseDiffFilesOutputZ(numstatRes.stdout, nameStatusRes.stdout);
@@ -1169,9 +1183,7 @@ export async function getCommitFileDiff(
   filePath: string,
   contextLines = 3,
 ): Promise<DiffPayload> {
-  if (!/^[0-9a-fA-F]{4,40}$/.test(sha)) {
-    throw new Error('Invalid commit SHA');
-  }
+  const requestedSha = assertCommitSha(sha);
   assertSafeRepoPath(repoPath, filePath);
   const gitPath = toGitSlashPath(filePath);
 
@@ -1181,10 +1193,10 @@ export async function getCommitFileDiff(
   const [diffRes, commitBlobs] = await Promise.all([
     runGit(
       repoPath,
-      ['show', '--no-color', '--format=', '-M', `--unified=${ctx}`, '--root', sha, '--', gitPath],
+      ['show', '--no-color', '--format=', '-M', `--unified=${ctx}`, '--root', requestedSha, '--', gitPath],
       { readOnly: true },
     ),
-    readGitBlobsBatch(repoPath, [`${sha}^:${gitPath}`, `${sha}:${gitPath}`]),
+    readGitBlobsBatch(repoPath, [`${requestedSha}^:${gitPath}`, `${requestedSha}:${gitPath}`]),
   ]);
   const [oldBlob, newBlob] = commitBlobs;
   const parsed = parseUnifiedPatch(diffRes.stdout);
@@ -1667,16 +1679,6 @@ export async function createCommit(
   return { sha: headRes.stdout.trim() };
 }
 
-const COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,40}$/;
-
-function assertCommitSha(sha: string): string {
-  const trimmed = sha.trim();
-  if (!COMMIT_SHA_PATTERN.test(trimmed)) {
-    throw new Error('Invalid commit SHA');
-  }
-  return trimmed;
-}
-
 /**
  * Read-only safety summary used by the uncommit confirmation dialog. A commit can be
  * uncommitted only when it is a non-root, non-merge ancestor of the current branch HEAD
@@ -1855,6 +1857,106 @@ export async function pushBranch(repoPath: string, setUpstream = false): Promise
   return { output: (res.stdout + '\n' + res.stderr).trim() || 'Pushed commits to remote.' };
 }
 
+const REMOTE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
+const MAX_REMOTE_URL_LENGTH = 2048;
+const REMOTE_URL_PROTOCOL_PATTERN = /^(?:https?|ssh|git|file):\/\//i;
+const REMOTE_SCP_LIKE_PATTERN = /^[A-Za-z0-9._~-]+@[A-Za-z0-9._-]+:\S+$/;
+const REMOTE_TRANSPORT_HELPER_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*::/;
+
+export function assertSafeRemoteName(name: string): string {
+  const cleanName = name.trim();
+  if (
+    !REMOTE_NAME_PATTERN.test(cleanName) ||
+    cleanName.includes('..') ||
+    cleanName.endsWith('.lock') ||
+    CONTROL_CHAR_PATTERN.test(cleanName)
+  ) {
+    throw new Error(`Invalid remote name: ${name}`);
+  }
+  return cleanName;
+}
+
+export function assertSafeRemoteUrl(url: string): string {
+  const cleanUrl = url.trim();
+  const unsupported = () =>
+    new Error(
+      'Unsupported remote URL. Use https://, http://, ssh://, git://, file://, git@host:path, or a local absolute path.',
+    );
+  if (!cleanUrl || cleanUrl.length > MAX_REMOTE_URL_LENGTH) throw unsupported();
+  if (CONTROL_CHAR_PATTERN.test(cleanUrl)) throw unsupported();
+  if (cleanUrl.startsWith('-')) throw unsupported();
+  if (REMOTE_TRANSPORT_HELPER_PATTERN.test(cleanUrl)) throw unsupported();
+
+  const allowed =
+    REMOTE_URL_PROTOCOL_PATTERN.test(cleanUrl) ||
+    REMOTE_SCP_LIKE_PATTERN.test(cleanUrl) ||
+    /^[A-Za-z]:[\\/]/.test(cleanUrl) ||
+    /^\\\\[^\\]/.test(cleanUrl) ||
+    cleanUrl.startsWith('/');
+  if (!allowed) throw unsupported();
+  return cleanUrl;
+}
+
+export async function listRemotes(repoPath: string): Promise<RemoteInfo[]> {
+  const res = await runGit(repoPath, ['remote', '-v'], { readOnly: true });
+  const byName = new Map<string, RemoteInfo>();
+  for (const line of res.stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const match = /^([^\t]+)\t(.+) \((fetch|push)\)\s*$/.exec(line);
+    if (!match) continue;
+    const [, name, url, kind] = match;
+    const entry = byName.get(name) ?? { name, fetchUrl: '', pushUrl: '' };
+    if (kind === 'fetch') entry.fetchUrl = url;
+    else if (kind === 'push') entry.pushUrl = url;
+    byName.set(name, entry);
+  }
+  const remotes = [...byName.values()].map((remote) => ({
+    ...remote,
+    pushUrl: remote.pushUrl || remote.fetchUrl,
+  }));
+  remotes.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return remotes;
+}
+
+export async function addRemote(repoPath: string, name: string, url: string): Promise<void> {
+  const safeName = assertSafeRemoteName(name);
+  const safeUrl = assertSafeRemoteUrl(url);
+  try {
+    await runGit(repoPath, ['remote', 'add', safeName, safeUrl]);
+  } catch (err) {
+    if (err instanceof GitCommandError) {
+      throw new Error(err.stderr.trim() || err.message);
+    }
+    throw err;
+  }
+}
+
+export async function setRemoteUrl(repoPath: string, name: string, url: string): Promise<void> {
+  const safeName = assertSafeRemoteName(name);
+  const safeUrl = assertSafeRemoteUrl(url);
+  try {
+    await runGit(repoPath, ['remote', 'set-url', safeName, safeUrl]);
+  } catch (err) {
+    if (err instanceof GitCommandError) {
+      throw new Error(err.stderr.trim() || err.message);
+    }
+    throw err;
+  }
+}
+
+export async function removeRemote(repoPath: string, name: string): Promise<void> {
+  const safeName = assertSafeRemoteName(name);
+  try {
+    await runGit(repoPath, ['remote', 'remove', safeName]);
+  } catch (err) {
+    if (err instanceof GitCommandError) {
+      throw new Error(err.stderr.trim() || err.message);
+    }
+    throw err;
+  }
+}
+
 export async function listBranches(repoPath: string): Promise<BranchItem[]> {
   const format = '%(refname)%09%(refname:short)%09%(HEAD)%09%(upstream:short)%09%(upstream:track)%09%(objectname:short)%09%(contents:subject)%09%(committerdate:relative)';
   const res = await runGit(
@@ -1900,12 +2002,12 @@ export async function listBranches(repoPath: string): Promise<BranchItem[]> {
   return items;
 }
 
-export async function checkoutBranch(repoPath: string, branchName: string, create = false): Promise<void> {
+async function assertValidBranchName(repoPath: string, branchName: string): Promise<string> {
   const cleanName = branchName.trim();
   if (!cleanName) {
     throw new Error('Branch name is required');
   }
-  if (cleanName.startsWith('-') || /[\x00-\x1f\x7f]/.test(cleanName)) {
+  if (cleanName.startsWith('-') || CONTROL_CHAR_PATTERN.test(cleanName)) {
     throw new Error('Invalid branch name');
   }
   const refCheck = await runGit(repoPath, ['check-ref-format', '--branch', cleanName], {
@@ -1915,12 +2017,144 @@ export async function checkoutBranch(repoPath: string, branchName: string, creat
   if (refCheck.exitCode !== 0) {
     throw new Error(`Invalid Git branch name: ${cleanName}`);
   }
+  return cleanName;
+}
+
+/**
+ * Validates a `remote/branch` reference against the repository's configured
+ * remotes and the existing remote-tracking refs. No network access happens
+ * here, so upstream selection only works for refs already fetched locally.
+ */
+async function resolveRemoteTrackingRef(repoPath: string, upstreamRef: string): Promise<string> {
+  const cleanRef = upstreamRef.trim();
+  if (!cleanRef || cleanRef.startsWith('-') || CONTROL_CHAR_PATTERN.test(cleanRef)) {
+    throw new Error('Upstream must be a remote-tracking branch, e.g. origin/main');
+  }
+
+  const remotesRes = await runGit(repoPath, ['remote'], { readOnly: true });
+  const remotes = remotesRes.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  const remote = remotes.find((name) => cleanRef.startsWith(`${name}/`));
+  if (!remote) {
+    throw new Error('Upstream must be a remote-tracking branch, e.g. origin/main');
+  }
+
+  const remoteBranch = cleanRef.slice(remote.length + 1);
+  const refCheck = await runGit(repoPath, ['check-ref-format', '--branch', remoteBranch], {
+    allowNonZeroExit: true,
+    readOnly: true,
+  });
+  if (refCheck.exitCode !== 0) {
+    throw new Error(`Invalid upstream branch: ${cleanRef}`);
+  }
+
+  const exists = await runGit(
+    repoPath,
+    ['rev-parse', '--verify', '--quiet', `refs/remotes/${cleanRef}`],
+    { allowNonZeroExit: true, readOnly: true },
+  );
+  if (exists.exitCode !== 0) {
+    throw new Error(`Remote branch not found: ${cleanRef}`);
+  }
+
+  return cleanRef;
+}
+
+export async function checkoutBranch(repoPath: string, branchName: string, create = false): Promise<void> {
+  const cleanName = await assertValidBranchName(repoPath, branchName);
   try {
     if (create) {
       await runGit(repoPath, ['checkout', '-b', cleanName]);
     } else {
       await runGit(repoPath, ['checkout', cleanName]);
     }
+    invalidateRepoCodeCache(repoPath);
+  } catch (err) {
+    if (err instanceof GitCommandError) {
+      throw new Error(err.stderr.trim() || err.message);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Points an existing local branch at an already-fetched remote-tracking ref.
+ * Purely local config work: no fetch/push is performed.
+ */
+export async function setBranchUpstream(
+  repoPath: string,
+  branchName: string,
+  upstreamRef: string,
+): Promise<void> {
+  const branch = await assertValidBranchName(repoPath, branchName);
+  const upstream = await resolveRemoteTrackingRef(repoPath, upstreamRef);
+
+  const branchCheck = await runGit(
+    repoPath,
+    ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`],
+    { allowNonZeroExit: true, readOnly: true },
+  );
+  if (branchCheck.exitCode !== 0) {
+    throw new Error(`Branch not found: ${branch}`);
+  }
+
+  try {
+    await runGit(repoPath, ['branch', `--set-upstream-to=${upstream}`, branch]);
+  } catch (err) {
+    if (err instanceof GitCommandError) {
+      throw new Error(err.stderr.trim() || err.message);
+    }
+    throw err;
+  }
+}
+
+export async function unsetBranchUpstream(repoPath: string, branchName: string): Promise<void> {
+  const branch = await assertValidBranchName(repoPath, branchName);
+
+  const configCheck = await runGit(repoPath, ['config', '--get', `branch.${branch}.remote`], {
+    allowNonZeroExit: true,
+    readOnly: true,
+  });
+  if (configCheck.exitCode !== 0) {
+    throw new Error(`Branch has no upstream: ${branch}`);
+  }
+
+  try {
+    await runGit(repoPath, ['branch', '--unset-upstream', branch]);
+  } catch (err) {
+    if (err instanceof GitCommandError) {
+      throw new Error(err.stderr.trim() || err.message);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Creates a new local branch tracking an already-fetched remote-tracking ref
+ * and checks it out (`git checkout --track -b <branch> <upstream>`).
+ */
+export async function createTrackingBranch(
+  repoPath: string,
+  branchName: string,
+  upstreamRef: string,
+): Promise<void> {
+  const branch = await assertValidBranchName(repoPath, branchName);
+  const upstream = await resolveRemoteTrackingRef(repoPath, upstreamRef);
+
+  const branchCheck = await runGit(
+    repoPath,
+    ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`],
+    { allowNonZeroExit: true, readOnly: true },
+  );
+  if (branchCheck.exitCode === 0) {
+    throw new Error(`Branch already exists: ${branch}`);
+  }
+
+  try {
+    await runGit(repoPath, ['checkout', '--track', '-b', branch, upstream]);
     invalidateRepoCodeCache(repoPath);
   } catch (err) {
     if (err instanceof GitCommandError) {

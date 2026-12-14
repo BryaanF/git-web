@@ -8,6 +8,8 @@ import type {
   RemoteVerifyResult,
   RepoEntry,
   RepoFileContent,
+  RemoteMutationResponse,
+  RemotesResponse,
   RepoStatusSummary,
   RepoTreeResponse,
   ServerNetworkInfo,
@@ -252,6 +254,9 @@ export const api = {
   verifyRemote: (repoId: string) =>
     requestJson<RemoteVerifyResult>(`/api/repos/${encodeURIComponent(repoId)}/remote/verify`),
 
+  listRemotes: (repoId: string) =>
+    requestJson<RemotesResponse>(`/api/repos/${encodeURIComponent(repoId)}/remotes`),
+
   fetchRemote: (repoId: string) =>
     requestJson<{ output: string; status: RepoStatusSummary }>(
       `/api/repos/${encodeURIComponent(repoId)}/remote/fetch`,
@@ -273,6 +278,27 @@ export const api = {
       },
     ),
 
+  addRemote: (repoId: string, name: string, url: string) =>
+    requestJson<RemoteMutationResponse>(`/api/repos/${encodeURIComponent(repoId)}/remotes`, {
+      method: 'POST',
+      body: JSON.stringify({ name, url }),
+    }),
+
+  setRemoteUrl: (repoId: string, name: string, url: string) =>
+    requestJson<RemoteMutationResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/remotes/${encodeURIComponent(name)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ url }),
+      },
+    ),
+
+  removeRemote: (repoId: string, name: string) =>
+    requestJson<RemoteMutationResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/remotes/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
+
   listBranches: (repoId: string) =>
     requestJson<{ branches: BranchItem[] }>(`/api/repos/${encodeURIComponent(repoId)}/branches`),
 
@@ -282,6 +308,33 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({ branch, create }),
+      },
+    ),
+
+  setBranchUpstream: (repoId: string, branch: string, upstream: string) =>
+    requestJson<{ status: RepoStatusSummary }>(
+      `/api/repos/${encodeURIComponent(repoId)}/branches/upstream`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ branch, upstream }),
+      },
+    ),
+
+  unsetBranchUpstream: (repoId: string, branch: string) =>
+    requestJson<{ status: RepoStatusSummary }>(
+      `/api/repos/${encodeURIComponent(repoId)}/branches/upstream`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ branch }),
+      },
+    ),
+
+  trackBranch: (repoId: string, branch: string, upstream: string) =>
+    requestJson<{ status: RepoStatusSummary }>(
+      `/api/repos/${encodeURIComponent(repoId)}/branches/track`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ branch, upstream }),
       },
     ),
 };
