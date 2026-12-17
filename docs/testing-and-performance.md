@@ -13,6 +13,7 @@ Verification guide, backend/frontend performance benchmarks, and production bund
 | [`tests/commit-standard.test.ts`](../tests/commit-standard.test.ts) | Parser, formatter, 4-type commit validation, `--range` checks, and CLI validator |
 | [`tests/diff-view.test.ts`](../tests/diff-view.test.ts) | Working-tree diff payloads, `@git-diff-view/file` patch headers, `ChangesTab` empty state, unified `Changes` merging (`buildUnifiedWorkingChanges`), collapsible `Changes` and `Stashed Changes` persistence, new-file (`untracked` → `Added`) badge presentation, `CodeTab` shell, `CodeExplorer` folder-tree, status-marker, and parent-folder summary behavior, plus `BranchSwitcher` local-branch rendering (current badge, remote filtering, closed-state) |
 | [`tests/stash.test.ts`](../tests/stash.test.ts) | Stash ref validation, `-z` numstat/name-status parsing, stash create (`-u`/`--keep-index`), tracked/untracked/renamed stash diffs, apply/pop/conflict/drop lifecycle, selective commit (`{ paths }`) + unborn/renamed `HEAD` diffs, and `/api/repos/:id/stashes*` + `/commit` HTTP API integration |
+| [`tests/terminal.test.ts`](../tests/terminal.test.ts) | Web Command Prompt: cwd lexical + realpath confinement (incl. `.git`, symlink/junction escape), builtin `cd` (stay-in-repo, errors keep cwd), stdout/stderr separation, exit codes, shell quoting/args passthrough, UTF-8, timeout, tree kill, repo-scoped kill isolation, abort, output cap + notice, per-repo concurrency cap, spawn failure, HTTP auth/CSRF + NDJSON shape + kill endpoint + incremental streaming |
 | [`tests/fs-browse.test.ts`](../tests/fs-browse.test.ts) | Host folder browser, `.git` detection, auth `401`/`200`, CSRF/origin checks, DNS-rebinding guard, rate limit, and `--workspace-root` confinement |
 | [`tests/git-engine.test.ts`](../tests/git-engine.test.ts) | Porcelain-v2 parser, file-level vs branch-only status scopes, code tree working/HEAD markers, source/index/HEAD file-content fallback, HEAD-based working diff (staged + unstaged), path traversal & branch-flag injection guards, discard (staged/unstaged/rename/untracked), uncommit safety + soft/mixed resets, and `git init --bare` + `push` integration |
 | [`tests/network.test.ts`](../tests/network.test.ts) | Port spec parser, safe non-privileged port resolver, and LAN/Tailscale network discovery |
@@ -59,6 +60,7 @@ Performance tests run sequentially (`suite(..., { concurrency: 1 })` and `--test
   - Max single JS chunk `<= 500 KB`
   - Total CSS `<= 120 KB`
   - HTML `<= 10 KB`
+  - The Command Prompt (`TerminalTab`) is lazy-loaded so it adds no new budget: its separate chunk stays well under the single-chunk cap and the entry bundle is unchanged in size class.
 - **Large-repository guardrails**:
   - Code-tab tree responses are cached for 2 seconds (10 repos) and file content for 30 seconds (100 entries, 256 KB max cached content; mtime/size validated).
   - The Code tab uses a lazily expanded folder tree, renders at most 400 children per folder, and caps search results at 300; this keeps DOM bounded even for 20k+ file repositories.

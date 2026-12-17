@@ -94,6 +94,7 @@ git-web/
 │   ├── server/
 │   │   ├── index.ts                  # Hono app factory (`createGitDockApp`) & CLI server
 │   │   ├── auth.ts                   # Pairing token, loopback bypass, cookie/header auth
+│   │   ├── terminal.ts               # Web Command Prompt: cwd confinement, builtin cd, run registry, shell exec + tree kill
 │   │   ├── ports.ts                  # Port spec parser, TCP prober & safe port resolver
 │   │   ├── interactive-ports.ts      # Buffered TTY/pipe interactive port wizard
 │   │   ├── network.ts                # LAN IPv4 discovery, Tailscale detect, QR SVG
@@ -113,6 +114,7 @@ git-web/
 │           ├── CodeExplorer.tsx      # Collapsible folder tree, search results, M/A markers
 │           ├── HistoryTab.tsx        # Commit history, commit-type badges, uncommit, `ls-remote` verify
 │           ├── BranchesTab.tsx       # Local/remote branch management, upstream tracking set/unset, create tracked `main`
+│           ├── TerminalTab.tsx       # Lazy-loaded Command Prompt (CMD): NDJSON stream console, in-repo `cd`, history, Stop/Clear
 │           ├── MobileDiffViewer.tsx  # `@git-diff-view/react` unified/split/raw viewer
 │           ├── UncommitDialog.tsx    # Shared safe uncommit preview + confirmation modal
 │           ├── FolderBrowser.tsx     # Interactive host folder & `.git` picker widget
@@ -131,6 +133,7 @@ git-web/
 - **Repositories**: `GET /api/repos`, `POST /api/repos`, `DELETE /api/repos/:id`
 - **Working Tree, Stashes & Commits**: `GET /api/repos/:id/status`, `GET /api/repos/:id/tree` (flat file list + working/HEAD metadata; UI marks working M/A only), `GET /api/repos/:id/file` (`?path=`, cached source content with index/HEAD fallback), `GET /api/repos/:id/diff` (`?path=&section=&context=&hint=untracked&base=head|section&oldPath=`), `POST /api/repos/:id/stage|unstage|commit` (`commit` accepts optional `{ paths }` for selective auto-stage commits), `POST /api/repos/:id/discard` (`{ path }`, `{ paths: [] }`, or `{ includeUntracked: true }` for a whole-tree discard), `GET/POST /api/repos/:id/stashes`, `GET/DELETE /api/repos/:id/stashes/:ref`, `GET /api/repos/:id/stashes/:ref/diff`, `POST /api/repos/:id/stashes/:ref/apply` (`{ pop }`), `GET /api/repos/:id/commits`, `GET /api/repos/:id/commits/:sha`, `GET /api/repos/:id/commits/:sha/diff`, `GET /api/repos/:id/commits/:sha/uncommit-preview`, `POST /api/repos/:id/commits/:sha/uncommit` (`{ mode: 'soft' | 'mixed', confirmPushed }`)
 - **Remote & Branches**: `GET /api/repos/:id/remote/verify`, `POST /api/repos/:id/remote/fetch|pull|push`, `GET/POST /api/repos/:id/remotes`, `PATCH/DELETE /api/repos/:id/remotes/:name` (list/add/update/remove upstream remote URL), `GET /api/repos/:id/branches`, `POST /api/repos/:id/branches/checkout`, `POST/DELETE /api/repos/:id/branches/upstream` (set/clear a local branch's remote-tracking upstream), `POST /api/repos/:id/branches/track` (create a tracking branch, e.g. local `main` from `origin/main`), `GET /api/repos/:id/events` (SSE `connected` / `repo-changed` / `ping`)
+- **Web Command Prompt**: `POST /api/repos/:id/terminal/exec` (`{ command, cwd? }` → NDJSON `application/x-ndjson` stream of `start` / `cwd` / `stdout` / `stderr` / `notice` / `error` / `exit` events; 4xx JSON validation errors happen before streaming), `POST /api/repos/:id/terminal/kill` (`{ runId }`, repo-scoped; 404 when no matching active run)
 
 ---
 
@@ -149,6 +152,7 @@ git-web/
   - Code-tab reads use `getRepoTree` / `getRepoFileContent` and bounded `TtlCache` entries. Invalidate through `invalidateRepoCodeCache(repoPath)` after mutating Git operations, and from the SSE watcher for external edits; never cache repository content without a bounded TTL.
   - UI components reset `diffLoading` / `diffError` cleanly whenever `!selected` / `FlatFiles` empties, and client calls flow through `requestJson` in `src/client/api.ts` (which sends `X-GitDock-Request: 1` for anti-CSRF).
   - Persist the active workspace tab in `localStorage` (`gitdock_active_tab`) with validation against `TabKey`, and persist Changes section collapse states (`changes`, `stashed`) in `localStorage` (`gitdock_changes_collapsed_sections`).
+  - **Web Command Prompt (`src/server/terminal.ts`)**: Line-based, non-interactive OS shell execution behind the existing `/api/*` auth + CSRF gate is intentional. Never use `shell: true`; run `cmd.exe` (`ComSpec`) via `spawn(comspec, [...], { shell: false, windowsVerbatimArguments: true, windowsHide: true })` with `/d /v:on /s /c` and pass the user command through an env var (`!GITDOCK_TERM_CMD!` delayed expansion) so quoting stays verbatim and cmd runs under UTF-8 (`chcp 65001>nul` + inner cmd — builtin `echo` otherwise emits OEM CP437 bytes). On POSIX use `/bin/sh -c` with `detached: true` (process group). cwd is validated lexically **and** via `fs.realpath` containment, rejects `.git`, requires a directory, and never leaves the repo root; builtin `cd` updates the repo-relative cwd (errors leave cwd unchanged, exit 1). Limits: 4096-char commands (no `\0\r\n`), 5-minute timeout, 1 MiB stdout+stderr cap (notice + keep draining), 2 concurrent runs per repo → `429 TERMINAL_BUSY`. Kill trees via `taskkill /pid <pid> /T /F` (win32) or `process.kill(-pid, 'SIGKILL')` (POSIX) with a fallback timer that destroys stdio; kills are repo-scoped (`killTerminalRun(repoId, runId)`), `killAllTerminalRuns()` runs on server shutdown, and client disconnect (`c.req.raw.signal` + `stream.onAbort`) aborts and kills the child. No PTY/stdin. Terminal history lives in `localStorage` (`gitdock_terminal_history:<repoId>`, max 50); the `terminal` tab key persists in `gitdock_active_tab`, and `TerminalTab` uses `key={status.repo.id}` so switching repos resets cwd/entries. Never render terminal output with `dangerouslySetInnerHTML` (strip ANSI/control chars, render as React text).
 
 ---
 

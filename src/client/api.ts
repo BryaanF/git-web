@@ -16,6 +16,9 @@ import type {
   StashDetail,
   StashListResponse,
   StashMutationResponse,
+  TerminalEvent,
+  TerminalExecRequest,
+  TerminalKillResponse,
   UncommitMode,
   UncommitPreview,
   UncommitResponse,
@@ -81,6 +84,93 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     throw new Error(data.error ?? `Request failed (${res.status})`);
   }
   return data;
+}
+
+export interface TerminalStreamHandlers {
+  onEvent: (event: TerminalEvent) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Streams NDJSON terminal events from the exec endpoint. Surfaces auth and
+ * validation errors (thrown before streaming begins) exactly like requestJson.
+ */
+export async function streamTerminalExec(
+  repoId: string,
+  body: TerminalExecRequest,
+  handlers: TerminalStreamHandlers,
+): Promise<void> {
+  const token = getStoredToken();
+  const headers = new Headers();
+  headers.set('X-GitDock-Request', '1');
+  if (token) {
+    headers.set('X-GitWeb-Token', token);
+  }
+  headers.set('Content-Type', 'application/json');
+  headers.set('Accept', 'application/x-ndjson');
+
+  const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/terminal/exec`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    credentials: 'include',
+    signal: handlers.signal,
+  });
+
+  if (res.status === 401) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new ApiAuthError(data.error ?? 'Pairing token required');
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error ?? `Request failed (${res.status})`);
+  }
+  if (!res.body) {
+    throw new Error('Streaming not supported');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  const handleLine = (rawLine: string) => {
+    const line = rawLine.replace(/\r$/, '').trim();
+    if (!line) return;
+    try {
+      const parsed = JSON.parse(line) as TerminalEvent;
+      if (parsed && typeof parsed === 'object' && typeof (parsed as { type?: unknown }).type === 'string') {
+        handlers.onEvent(parsed);
+      }
+    } catch {
+      console.warn('[terminal] Ignoring malformed NDJSON line');
+    }
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIndex = buffer.indexOf('\n');
+      while (newlineIndex !== -1) {
+        const line = buffer.slice(0, newlineIndex);
+        buffer = buffer.slice(newlineIndex + 1);
+        handleLine(line);
+        newlineIndex = buffer.indexOf('\n');
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      handleLine(buffer);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Reader already released
+    }
+  }
 }
 
 export const api = {
@@ -335,6 +425,15 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({ branch, upstream }),
+      },
+    ),
+
+  killTerminalRun: (repoId: string, runId: string) =>
+    requestJson<TerminalKillResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/terminal/kill`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ runId }),
       },
     ),
 };

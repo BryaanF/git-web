@@ -12,6 +12,7 @@ Mobile-first web companion for GitHub Desktop workflows — inspect **whole repo
 - **Switch branches anywhere** from the sticky top bar: tap the branch button beside the repository switcher to search and checkout a local branch without leaving the current tab.
 - **Manage upstream remotes** from the Branches tab: list configured remotes with their URLs, add a new one (for example `origin` or `upstream`), edit its URL, or remove it — backed by native `git remote` commands with validated names and URLs.
 - **Manage branch upstreams** from the same tab: every local branch shows its upstream (for example `origin/main`) or `No upstream`; set or change it to any existing remote-tracking branch, or unset it. When local `main` is missing but a remote `main` exists, create `main` tracked to `origin/main` (or the first `<remote>/main`) — `main` is the default, not `master`.
+- **Open a Command Prompt in one click**: the CMD tab (desktop navigation and mobile bottom nav) opens an authenticated shell bound to the active repository's directory. Output streams live over NDJSON (`stdout`/`stderr` separated, exit code and duration shown), `cd` stays inside the repository, command history is remembered per repo, and **Stop** (or the 5-minute timeout / 1 MiB output cap) kills the whole process tree. Non-interactive commands only — no TUI apps such as `vim`, and commands that wait for stdin hang until stopped or timed out. See [SECURITY.md](SECURITY.md): commands run as your OS user, and cwd confinement is not a sandbox.
 
 ## Prerequisites
 

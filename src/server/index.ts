@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
-import { streamSSE } from 'hono/streaming';
+import { stream, streamSSE } from 'hono/streaming';
 import { createAuthManager, setAuthCookie, type AuthManager } from './auth.ts';
 import { browseDirectories } from './fs/browse.ts';
 import { GitCommandError } from './git/runner.ts';
@@ -56,6 +56,14 @@ import {
   resolvePortSpec,
 } from './network.ts';
 import { RepoStore } from './repos/store.ts';
+import {
+  killAllTerminalRuns,
+  killTerminalRun,
+  prepareTerminalExecution,
+  TerminalBusyError,
+  TerminalInputError,
+} from './terminal.ts';
+import type { TerminalEvent } from '../shared/types.ts';
 
 interface CliConfig {
   portSpec: string;
@@ -820,6 +828,110 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
     }
   });
 
+  app.post('/api/repos/:id/terminal/exec', async (c) => {
+    let repo;
+    try {
+      repo = resolveRepo(c.req.param('id'));
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+
+    const body = (await c.req.json().catch(() => null)) as
+      | { command?: unknown; cwd?: unknown }
+      | null;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return c.json({ error: 'Request body must be a JSON object with a command string' }, 400);
+    }
+    if (typeof body.command !== 'string') {
+      return c.json({ error: 'command is required' }, 400);
+    }
+    if (body.cwd !== undefined && typeof body.cwd !== 'string') {
+      return c.json({ error: 'cwd must be a string' }, 400);
+    }
+
+    let execution;
+    try {
+      execution = await prepareTerminalExecution({
+        repoId: repo.id,
+        repoPath: repo.path,
+        command: body.command,
+        cwd: body.cwd,
+      });
+    } catch (err) {
+      if (err instanceof TerminalBusyError) {
+        return c.json({ error: err.message, code: err.code }, 429);
+      }
+      if (err instanceof TerminalInputError) {
+        return c.json({ error: err.message, code: err.code }, 400);
+      }
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+
+    c.header('Content-Type', 'application/x-ndjson; charset=utf-8');
+    c.header('Cache-Control', 'no-cache, no-transform');
+    c.header('X-Accel-Buffering', 'no');
+
+    return stream(c, async (s) => {
+      const abort = new AbortController();
+      const onRequestAbort = () => abort.abort();
+      if (c.req.raw.signal.aborted) {
+        abort.abort();
+      } else {
+        c.req.raw.signal.addEventListener('abort', onRequestAbort, { once: true });
+      }
+      s.onAbort(() => abort.abort());
+
+      let chain: Promise<void> = Promise.resolve();
+      const emit = (event: TerminalEvent) => {
+        chain = chain
+          .then(async () => {
+            await s.write(`${JSON.stringify(event)}\n`);
+          })
+          .catch(() => {});
+        return chain;
+      };
+
+      try {
+        await execution.run(emit, abort.signal);
+      } catch (err) {
+        // Never throw once the NDJSON stream has started.
+        const message = err instanceof Error ? err.message : 'Terminal command failed';
+        await emit({ type: 'error', message });
+      } finally {
+        c.req.raw.signal.removeEventListener('abort', onRequestAbort);
+        await chain.catch(() => {});
+      }
+    });
+  });
+
+  app.post('/api/repos/:id/terminal/kill', async (c) => {
+    let repo;
+    try {
+      repo = resolveRepo(c.req.param('id'));
+    } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+
+    const body = (await c.req.json().catch(() => null)) as { runId?: unknown } | null;
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      Array.isArray(body) ||
+      typeof body.runId !== 'string' ||
+      !body.runId.trim()
+    ) {
+      return c.json({ error: 'runId is required' }, 400);
+    }
+
+    if (!killTerminalRun(repo.id, body.runId.trim())) {
+      return c.json({ error: 'No active run with that id for this repository' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
   // Live SSE watcher for instant mobile updates when code changes on desktop
   app.get('/api/repos/:id/events', async (c) => {
     let repo;
@@ -1127,6 +1239,7 @@ export async function startServer() {
   console.log('==============================================================\n');
 
   const shutdown = () => {
+    killAllTerminalRuns();
     const forceTimer = setTimeout(() => process.exit(0), 2500);
     forceTimer.unref();
     if ('closeAllConnections' in server && typeof server.closeAllConnections === 'function') {

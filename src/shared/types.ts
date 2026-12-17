@@ -311,3 +311,67 @@ export interface DirectoryBrowseResponse {
   roots: DirectoryQuickRoot[];
   truncated?: boolean;
 }
+
+export interface TerminalExecRequest {
+  command: string;
+  cwd?: string;
+}
+
+export interface TerminalKillRequest {
+  runId: string;
+}
+
+export interface TerminalStartEvent {
+  type: 'start';
+  runId: string;
+  command: string;
+  cwd: string;
+  repoId: string;
+  startedAt: string;
+}
+
+export interface TerminalCwdEvent {
+  type: 'cwd';
+  /** Repo-relative path with '/' separators; '' means the repository root. */
+  cwd: string;
+}
+
+export interface TerminalOutputEvent {
+  type: 'stdout' | 'stderr';
+  data: string;
+}
+
+export interface TerminalNoticeEvent {
+  type: 'notice';
+  code: 'output_truncated';
+  message: string;
+}
+
+export interface TerminalErrorEvent {
+  type: 'error';
+  message: string;
+  code?: string;
+}
+
+export interface TerminalExitEvent {
+  type: 'exit';
+  exitCode: number | null;
+  signal: string | null;
+  durationMs: number;
+  timedOut?: boolean;
+  killed?: boolean;
+  aborted?: boolean;
+  truncated?: boolean;
+}
+
+export type TerminalEvent =
+  | TerminalStartEvent
+  | TerminalCwdEvent
+  | TerminalOutputEvent
+  | TerminalNoticeEvent
+  | TerminalErrorEvent
+  | TerminalExitEvent;
+
+export interface TerminalKillResponse {
+  ok: boolean;
+}

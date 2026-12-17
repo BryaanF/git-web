@@ -9,6 +9,7 @@ import {
   KeyRound,
   QrCode,
   RefreshCw,
+  SquareTerminal,
 } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type {
@@ -34,6 +35,9 @@ const HistoryTab = lazy(() =>
 const BranchesTab = lazy(() =>
   import('./components/BranchesTab.tsx').then((m) => ({ default: m.BranchesTab })),
 );
+const TerminalTab = lazy(() =>
+  import('./components/TerminalTab.tsx').then((m) => ({ default: m.TerminalTab })),
+);
 const RepoModal = lazy(() =>
   import('./components/RepoModal.tsx').then((m) => ({ default: m.RepoModal })),
 );
@@ -47,10 +51,10 @@ const FolderBrowser = lazy(() =>
   import('./components/FolderBrowser.tsx').then((m) => ({ default: m.FolderBrowser })),
 );
 
-type TabKey = 'changes' | 'code' | 'history' | 'branches';
+type TabKey = 'changes' | 'code' | 'history' | 'branches' | 'terminal';
 
 const ACTIVE_TAB_STORAGE_KEY = 'gitdock_active_tab';
-const VALID_TABS: readonly TabKey[] = ['changes', 'code', 'history', 'branches'];
+const VALID_TABS: readonly TabKey[] = ['changes', 'code', 'history', 'branches', 'terminal'];
 
 function readStoredTab(): TabKey {
   if (typeof window === 'undefined') return 'changes';
@@ -312,7 +316,7 @@ export function App() {
   const workingCount = status
     ? status.unstaged.length + status.staged.length + status.conflicted.length
     : 0;
-  const isWideView = Boolean(status) && (tab === 'history' || tab === 'code');
+  const isWideView = Boolean(status) && (tab === 'history' || tab === 'code' || tab === 'terminal');
   const shellWidthClass = isWideView ? 'max-w-[1920px]' : 'max-w-7xl';
 
   return (
@@ -432,6 +436,18 @@ export function App() {
               >
                 <GitBranch className="h-3.5 w-3.5" />
                 Branches
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('terminal')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition ${
+                  tab === 'terminal'
+                    ? 'bg-[#21262d] text-white'
+                    : 'text-[#8b949e] hover:text-[#e6edf3]'
+                }`}
+              >
+                <SquareTerminal className="h-3.5 w-3.5" />
+                CMD
               </button>
             </nav>
           )}
@@ -611,6 +627,21 @@ export function App() {
                 />
               </Suspense>
             )}
+            {tab === 'terminal' && (
+              <Suspense
+                fallback={
+                  <div className="rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center text-sm text-[#8b949e]">
+                    Loading terminal...
+                  </div>
+                }
+              >
+                <TerminalTab
+                  key={status.repo.id}
+                  repoId={status.repo.id}
+                  repoName={status.repo.name}
+                />
+              </Suspense>
+            )}
           </>
         )}
       </main>
@@ -618,7 +649,7 @@ export function App() {
       {/* Mobile Bottom Navigation */}
       {status && (
         <nav className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-[#30363d] bg-[#0d1117]/95 backdrop-blur md:hidden">
-          <div className="grid grid-cols-4">
+          <div className="grid grid-cols-5">
             <button
               type="button"
               onClick={() => setTab('changes')}
@@ -675,6 +706,17 @@ export function App() {
             >
               <GitBranch className="h-5 w-5" />
               <span>Branches</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTab('terminal')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium ${
+                tab === 'terminal' ? 'text-sky-400' : 'text-[#8b949e]'
+              }`}
+            >
+              <SquareTerminal className="h-5 w-5" />
+              <span>CMD</span>
             </button>
           </div>
         </nav>
