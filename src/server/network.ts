@@ -89,6 +89,7 @@ export async function detectTailscaleInfo(
       serveHttpsPort8443Url: null,
       serveCommand,
       tailscaleUrl: null,
+      pairUrl: null,
       tailscaleQrSvg: null,
     };
   }
@@ -129,6 +130,7 @@ export async function detectTailscaleInfo(
     serveHttpsPort8443Url: tailscalePort === 8443 ? serveHttpsUrl : null,
     serveCommand,
     tailscaleUrl,
+    pairUrl: null,
     tailscaleQrSvg: null,
   };
 }
@@ -138,7 +140,12 @@ export async function buildNetworkInfo(
   host: string,
   authEnabled: boolean,
   token: string,
-  options: { tailscalePort?: number | null; clientPort?: number | null } = {},
+  options: {
+    tailscalePort?: number | null;
+    clientPort?: number | null;
+    lanInterfaces?: Array<{ label: string; address: string }>;
+    tailscale?: ServerNetworkInfo['tailscale'];
+  } = {},
 ): Promise<ServerNetworkInfo> {
   const clientPort = options.clientPort ?? null;
   const uiPort = clientPort ?? port;
@@ -147,7 +154,7 @@ export async function buildNetworkInfo(
   const loopbackOnly = isLoopbackBindHost(host);
 
   const localUrl = `http://localhost:${uiPort}`;
-  const lanList = loopbackOnly ? [] : getLanIpv4Addresses();
+  const lanList = loopbackOnly ? [] : (options.lanInterfaces ?? getLanIpv4Addresses());
   const tokenSuffix = authEnabled && token ? `/?token=${encodeURIComponent(token)}` : '/';
 
   const lanUrls = await Promise.all(
@@ -162,20 +169,27 @@ export async function buildNetworkInfo(
       return {
         label: item.label,
         url: baseUrl,
+        pairUrl,
         qrSvg,
       };
     }),
   );
 
-  const tailscale = await detectTailscaleInfo(port, tailscalePort, { loopbackOnly });
+  const tailscale = options.tailscale
+    ? { ...options.tailscale }
+    : await detectTailscaleInfo(port, tailscalePort, { loopbackOnly });
   const qrTargetUrl = tailscale.serveHttpsUrl ?? tailscale.tailscaleUrl;
   if (qrTargetUrl) {
     const tsPairUrl = `${qrTargetUrl}${tokenSuffix}`;
+    tailscale.pairUrl = tsPairUrl;
     tailscale.tailscaleQrSvg = await QRCode.toString(tsPairUrl, {
       type: 'svg',
       margin: 1,
       color: { dark: '#e6edf3', light: '#0d1117' },
     });
+  } else {
+    tailscale.pairUrl = null;
+    tailscale.tailscaleQrSvg = null;
   }
 
   const primaryBase =

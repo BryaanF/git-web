@@ -39,7 +39,7 @@ test('ecosystem.config.cjs defines single-fork unattended Tailscale preset clean
   assert.equal(app.windowsHide, true);
   assert.equal(app.args, '--ensure-build');
   assert.ok(fs.existsSync(app.script), `PM2 entry script should exist at ${app.script}`);
-  assert.equal(app.env.GITWEB_HOST, '127.0.0.1');
+  assert.equal(app.env.GITWEB_HOST, '0.0.0.0');
   assert.equal(app.env.GITWEB_PORT, '8001');
   assert.equal(app.env.GITWEB_STRICT_PORT, '1');
   assert.equal(app.env.GITWEB_TAILSCALE_PORT, '8443');

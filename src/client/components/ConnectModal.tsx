@@ -13,6 +13,13 @@ export function ConnectModal({ open, network, onClose }: ConnectModalProps) {
 
   if (!open) return null;
 
+  const hasTailscalePairing = Boolean(
+    network?.tailscale.pairUrl || network?.tailscale.tailscaleQrSvg,
+  );
+  const showFallbackPairingQr = Boolean(
+    network && network.lanUrls.length === 0 && !hasTailscalePairing,
+  );
+
   const copyText = async (key: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -56,64 +63,163 @@ export function ConnectModal({ open, network, onClose }: ConnectModalProps) {
           <div className="py-8 text-center text-sm text-[#8b949e]">Loading network details...</div>
         ) : (
           <div className="space-y-4">
-            <div className="flex flex-col items-center rounded-xl border border-[#30363d] bg-[#0d1117] p-4">
-              <div
-                className="h-44 w-44 overflow-hidden rounded-lg bg-[#0d1117] [&>svg]:h-full [&>svg]:w-full"
-                dangerouslySetInnerHTML={{ __html: network.pairingQrSvg }}
-              />
-              <p className="mt-2.5 text-center text-xs text-[#8b949e]">
-                Scan QR with your phone camera on the same Wi-Fi (or Tailscale).
-              </p>
-              <div className="mt-3 flex w-full items-center gap-2 rounded-lg border border-[#30363d] bg-[#161b22] px-3 py-2">
-                <span className="min-w-0 flex-1 truncate font-mono text-xs text-sky-300">
-                  {network.pairingUrl}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void copyText('pair', network.pairingUrl)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#21262d] px-2.5 py-1 text-xs font-medium text-[#e6edf3] hover:bg-[#30363d]"
-                >
-                  {copiedKey === 'pair' ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      Copy
-                    </>
-                  )}
-                </button>
+            {showFallbackPairingQr && (
+              <div className="flex flex-col items-center rounded-xl border border-[#30363d] bg-[#0d1117] p-4">
+                <div
+                  className="h-44 w-44 overflow-hidden rounded-lg bg-[#0d1117] [&>svg]:h-full [&>svg]:w-full"
+                  dangerouslySetInnerHTML={{ __html: network.pairingQrSvg }}
+                />
+                <p className="mt-2.5 text-center text-xs text-[#8b949e]">
+                  Scan QR with your phone camera on the same Wi-Fi (or Tailscale).
+                </p>
+                <div className="mt-3 flex w-full items-center gap-2 rounded-lg border border-[#30363d] bg-[#161b22] px-3 py-2">
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-sky-300">
+                    {network.pairingUrl}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void copyText('pair', network.pairingUrl)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#21262d] px-2.5 py-1 text-xs font-medium text-[#e6edf3] hover:bg-[#30363d]"
+                  >
+                    {copiedKey === 'pair' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {network.lanUrls.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-[#30363d] bg-[#0d1117] p-3.5">
-                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#8b949e]">
-                  <Wifi className="h-3.5 w-3.5 text-emerald-400" />
-                  Local Wi-Fi Interfaces
+              <div className="space-y-2.5 rounded-xl border border-[#30363d] bg-[#0d1117] p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#8b949e]">
+                    <Wifi className="h-3.5 w-3.5 text-emerald-400" />
+                    Local Network (Same Wi-Fi / LAN)
+                  </div>
+                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                    No Tailscale
+                  </span>
                 </div>
+                <p className="text-xs leading-relaxed text-[#8b949e]">
+                  Phone and laptop must be on the same Wi-Fi, switch, or LAN. No Tailscale VPN
+                  needed — connect directly to your laptop&apos;s local IP.
+                </p>
+                {(() => {
+                  const firstLan = network.lanUrls[0];
+                  return (
+                    <div className="flex flex-col items-center rounded-lg border border-[#30363d] bg-[#161b22] p-3">
+                      <div
+                        className="h-36 w-36 overflow-hidden rounded-lg bg-[#0d1117] [&>svg]:h-full [&>svg]:w-full"
+                        dangerouslySetInnerHTML={{ __html: firstLan.qrSvg }}
+                      />
+                      <p className="mt-2 text-center text-[11px] text-[#8b949e]">
+                        Scan with phone camera on same Wi-Fi — direct to{' '}
+                        <span className="font-mono text-[#e6edf3]">{firstLan.url}</span>
+                      </p>
+                    </div>
+                  );
+                })()}
                 {network.lanUrls.map((lan) => (
                   <div
-                    key={lan.url}
+                    key={lan.pairUrl}
                     className="flex items-center justify-between gap-2 rounded-lg bg-[#161b22] px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] text-[#8b949e]">{lan.label}</div>
-                      <div className="truncate font-mono text-[#e6edf3]">{lan.url}</div>
+                      <div className="truncate font-mono text-[#e6edf3]">{lan.pairUrl}</div>
                     </div>
                     <button
                       type="button"
-                      onClick={() => void copyText(lan.url, lan.url)}
-                      className="rounded-md bg-[#21262d] px-2 py-1 text-xs text-[#e6edf3] hover:bg-[#30363d]"
+                      onClick={() => void copyText(`lan:${lan.pairUrl}`, lan.pairUrl)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#21262d] px-2.5 py-1 text-xs font-medium text-[#e6edf3] hover:bg-[#30363d]"
                     >
-                      {copiedKey === lan.url ? 'Copied' : 'Copy'}
+                      {copiedKey === `lan:${lan.pairUrl}` ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          Copy
+                        </>
+                      )}
                     </button>
                   </div>
                 ))}
               </div>
             )}
+
+            <div className="space-y-2.5 rounded-xl border border-[#30363d] bg-[#0d1117] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#8b949e]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-sky-400" />
+                  Tailscale VPN
+                </div>
+                <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                  Works Anywhere
+                </span>
+              </div>
+              {hasTailscalePairing ? (
+                <>
+                  <p className="text-xs leading-relaxed text-[#8b949e]">
+                    Phone and laptop both signed in to your Tailscale tailnet. Works over mobile
+                    data or any Wi-Fi, no port forwarding needed.
+                  </p>
+                  {network.tailscale.tailscaleQrSvg && (
+                    <div className="flex flex-col items-center rounded-lg border border-[#30363d] bg-[#161b22] p-3">
+                      <div
+                        className="h-36 w-36 overflow-hidden rounded-lg bg-[#0d1117] [&>svg]:h-full [&>svg]:w-full"
+                        dangerouslySetInnerHTML={{ __html: network.tailscale.tailscaleQrSvg }}
+                      />
+                      <p className="mt-2 text-center text-[11px] text-[#8b949e]">
+                        Scan with phone camera over Tailscale VPN — works on mobile data from
+                        anywhere.
+                      </p>
+                    </div>
+                  )}
+                  {network.tailscale.pairUrl && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-[#161b22] px-3 py-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-[#8b949e]">Tailscale Pair URL</div>
+                        <div className="truncate font-mono text-[#e6edf3]">
+                          {network.tailscale.pairUrl}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void copyText('tsPair', network.tailscale.pairUrl ?? '')}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#21262d] px-2.5 py-1 text-xs font-medium text-[#e6edf3] hover:bg-[#30363d]"
+                      >
+                        {copiedKey === 'tsPair' ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" />
+                            Copy
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs leading-relaxed text-[#8b949e]">
+                  Tailscale endpoint not active — use Local Network above when on the same Wi-Fi.
+                </p>
+              )}
+            </div>
 
             <div className="space-y-2 rounded-xl border border-[#30363d] bg-[#0d1117] p-3.5">
               <div className="flex items-center justify-between">

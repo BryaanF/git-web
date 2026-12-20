@@ -273,7 +273,7 @@ export interface ServerNetworkInfo {
   clientPort?: number | null;
   host: string;
   localUrl: string;
-  lanUrls: Array<{ label: string; url: string; qrSvg: string }>;
+  lanUrls: Array<{ label: string; url: string; pairUrl: string; qrSvg: string }>;
   tailscale: {
     installed: boolean;
     running: boolean;
@@ -284,6 +284,7 @@ export interface ServerNetworkInfo {
     serveHttpsPort8443Url: string | null;
     serveCommand: string;
     tailscaleUrl: string | null;
+    pairUrl: string | null;
     tailscaleQrSvg: string | null;
   };
   authEnabled: boolean;

@@ -141,3 +141,73 @@ test('buildNetworkInfo & detectTailscaleInfo reflect custom clientPort and tails
   assert.equal(loopbackInfo.tailscale.tailscaleUrl, null);
   assert.equal(loopbackInfo.tailscale.servePort, 8443);
 });
+
+test('buildNetworkInfo builds direct LAN URLs, pair URLs, and QR codes from lanInterfaces', async () => {
+  const lanInterfaces = [{ label: 'Wi-Fi', address: '192.168.1.50' }];
+
+  const lanInfo = await buildNetworkInfo(8001, '0.0.0.0', true, 'tok123', {
+    clientPort: null,
+    tailscalePort: 8443,
+    lanInterfaces,
+  });
+  assert.equal(lanInfo.lanUrls.length, 1);
+  assert.equal(lanInfo.lanUrls[0].label, 'Wi-Fi');
+  assert.equal(lanInfo.lanUrls[0].url, 'http://192.168.1.50:8001');
+  assert.equal(lanInfo.lanUrls[0].pairUrl, 'http://192.168.1.50:8001/?token=tok123');
+  assert.ok(lanInfo.lanUrls[0].qrSvg.includes('<svg'));
+  assert.equal(lanInfo.pairingUrl, 'http://192.168.1.50:8001/?token=tok123');
+
+  const loopbackInfo = await buildNetworkInfo(8001, '127.0.0.1', true, 'tok123', {
+    clientPort: null,
+    tailscalePort: 8443,
+    lanInterfaces,
+  });
+  assert.deepEqual(loopbackInfo.lanUrls, []);
+});
+
+test('buildNetworkInfo derives tailscale pairUrl and QR from injected tailscale target', async () => {
+  const lanInterfaces = [{ label: 'Wi-Fi', address: '192.168.1.50' }];
+  const baseTailscale = {
+    installed: true,
+    running: true,
+    ipv4: '100.64.0.10',
+    dnsName: 'myhost.tail1234.ts.net',
+    servePort: 8443,
+    serveHttpsUrl: 'https://myhost.tail1234.ts.net:8443',
+    serveHttpsPort8443Url: 'https://myhost.tail1234.ts.net:8443',
+    serveCommand: 'tailscale serve --bg --https=8443 http://127.0.0.1:8001',
+    tailscaleUrl: 'http://100.64.0.10:8001',
+    pairUrl: null,
+    tailscaleQrSvg: null,
+  };
+
+  const info = await buildNetworkInfo(8001, '0.0.0.0', true, 'tok123', {
+    clientPort: null,
+    tailscalePort: 8443,
+    lanInterfaces,
+    tailscale: baseTailscale,
+  });
+  assert.equal(info.tailscale.pairUrl, 'https://myhost.tail1234.ts.net:8443/?token=tok123');
+  assert.ok(info.tailscale.tailscaleQrSvg);
+  assert.ok(info.tailscale.tailscaleQrSvg.includes('<svg'));
+  // QR encodes exactly the pair URL, distinct from the LAN option URL
+  assert.notEqual(info.tailscale.pairUrl, info.lanUrls[0].pairUrl);
+  // pairingUrl priority remains LAN-first
+  assert.equal(info.pairingUrl, 'http://192.168.1.50:8001/?token=tok123');
+
+  const noTarget = await buildNetworkInfo(8001, '127.0.0.1', true, 'tok123', {
+    clientPort: null,
+    tailscalePort: null,
+    lanInterfaces,
+    tailscale: {
+      ...baseTailscale,
+      servePort: null,
+      serveHttpsUrl: null,
+      serveHttpsPort8443Url: null,
+      serveCommand: '',
+      tailscaleUrl: null,
+    },
+  });
+  assert.equal(noTarget.tailscale.pairUrl, null);
+  assert.equal(noTarget.tailscale.tailscaleQrSvg, null);
+});

@@ -41,15 +41,18 @@ npm run runner -- --mode start --port 8080 --strict-port
 # Dry-run port resolution without binding sockets
 npm run dev -- --dry-run --server-port 8080-8085 --client-port auto
 
-# Simple preset for Tailscale Serve (127.0.0.1:8001 -> HTTPS :8443)
+# Simple preset: direct same-LAN access on 0.0.0.0:8001 + Tailscale Serve HTTPS :8443 proxy to 127.0.0.1:8001
 npm run start:ts
 ```
 
-One-time Tailscale Serve setup on your host workstation:
+One-time Tailscale Serve setup on your host workstation (still works while the server binds `0.0.0.0:8001`):
 
 ```bash
 tailscale serve --bg --https=8443 http://127.0.0.1:8001
 ```
+
+> [!NOTE]
+> The `start:ts` / `start:tailscale` presets bind `0.0.0.0:8001`, so phones on the same Wi-Fi/LAN can connect directly via `http://<laptop-ip>:8001/?token=...` without Tailscale. Pairing-token auth remains required by default (`GITWEB_NO_AUTH=1` disables it). For loopback-only binding (no direct LAN exposure), use `--host 127.0.0.1` / `GITWEB_HOST=127.0.0.1`.
 
 ---
 
@@ -79,8 +82,8 @@ The repository includes [`ecosystem.config.cjs`](../ecosystem.config.cjs), [`scr
 
 ### Default Configuration ([`ecosystem.config.cjs`](../ecosystem.config.cjs))
 - App name: `gitdock-web` (`exec_mode: 'fork'`, `instances: 1`, `watch: false`, `autorestart: true`, `windowsHide: true`).
-- Default preset: `127.0.0.1:8001` (`GITWEB_STRICT_PORT=1`, `--ensure-build`, `GITWEB_TAILSCALE_PORT=8443`) to match `tailscale serve --bg --https=8443 http://127.0.0.1:8001`.
-- For direct Wi-Fi LAN access instead of Tailscale-only loopback, override environment variables before starting (`GITWEB_HOST=0.0.0.0` and `GITWEB_PORT=7745`).
+- Default preset: `0.0.0.0:8001` (`GITWEB_STRICT_PORT=1`, `--ensure-build`, `GITWEB_TAILSCALE_PORT=8443`) — served directly to the same LAN via `http://<laptop-ip>:8001` while `tailscale serve --bg --https=8443 http://127.0.0.1:8001` still proxies HTTPS :8443 to `127.0.0.1:8001`.
+- Pairing-token auth remains required by default (`GITWEB_NO_AUTH=1` disables it). For loopback-only binding (no direct LAN exposure), set `GITWEB_HOST=127.0.0.1`.
 
 ### Managing PM2 Auto-Start
 ```bash
