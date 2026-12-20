@@ -2252,6 +2252,234 @@ export async function createTrackingBranch(
   }
 }
 
+export class BranchDeleteError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'BranchDeleteError';
+    this.code = code;
+  }
+}
+
+export class BranchNotFoundError extends BranchDeleteError {
+  constructor(message: string) {
+    super('BRANCH_NOT_FOUND', message);
+    this.name = 'BranchNotFoundError';
+  }
+}
+
+export class BranchCurrentError extends BranchDeleteError {
+  constructor(message: string) {
+    super('BRANCH_IS_CURRENT', message);
+    this.name = 'BranchCurrentError';
+  }
+}
+
+export class BranchNotMergedError extends BranchDeleteError {
+  constructor(message: string) {
+    super('BRANCH_NOT_MERGED', message);
+    this.name = 'BranchNotMergedError';
+  }
+}
+
+export class BranchInUseError extends BranchDeleteError {
+  constructor(message: string) {
+    super('BRANCH_IN_USE', message);
+    this.name = 'BranchInUseError';
+  }
+}
+
+/**
+ * Deletes a local branch (`refs/heads/*` only). The current branch is always
+ * rejected, safe delete is the default (`git branch -d`), and `-D` is used
+ * only when `force === true`. Remote-tracking refs are never touched.
+ */
+export async function deleteBranch(
+  repoPath: string,
+  branchName: string,
+  force = false,
+): Promise<void> {
+  const branch = await assertValidBranchName(repoPath, branchName);
+
+  const branchCheck = await runGit(
+    repoPath,
+    ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`],
+    { allowNonZeroExit: true, readOnly: true },
+  );
+  if (branchCheck.exitCode !== 0) {
+    throw new BranchNotFoundError(`Branch not found: ${branch}`);
+  }
+
+  const headCheck = await runGit(repoPath, ['symbolic-ref', '--quiet', '--short', 'HEAD'], {
+    allowNonZeroExit: true,
+    readOnly: true,
+  });
+  if (headCheck.exitCode === 0 && headCheck.stdout.trim() === branch) {
+    throw new BranchCurrentError(`Cannot delete the current branch: ${branch}`);
+  }
+
+  try {
+    await runGit(repoPath, ['branch', force === true ? '-D' : '-d', '--', branch]);
+  } catch (err) {
+    if (err instanceof GitCommandError) {
+      const stderr = err.stderr.trim();
+      if (force !== true && /not fully merged/i.test(stderr)) {
+        throw new BranchNotMergedError(
+          `Branch "${branch}" is not fully merged into the current branch. Use force delete to discard its unmerged commits.`,
+        );
+      }
+      if (/used by worktree|checked out at/i.test(stderr)) {
+        throw new BranchInUseError(
+          stderr || `Branch is checked out in another worktree: ${branch}`,
+        );
+      }
+      throw new Error(stderr || err.message);
+    }
+    throw err;
+  }
+
+  invalidateRepoCodeCache(repoPath);
+}
+
+export class RemoteBranchDeleteError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'RemoteBranchDeleteError';
+    this.code = code;
+  }
+}
+
+export class RemoteBranchInvalidError extends RemoteBranchDeleteError {
+  constructor(message: string) {
+    super('REMOTE_BRANCH_INVALID', message);
+    this.name = 'RemoteBranchInvalidError';
+  }
+}
+
+export class RemoteBranchNotFoundError extends RemoteBranchDeleteError {
+  constructor(message: string) {
+    super('REMOTE_BRANCH_NOT_FOUND', message);
+    this.name = 'RemoteBranchNotFoundError';
+  }
+}
+
+export class RemoteBranchDeleteFailedError extends RemoteBranchDeleteError {
+  constructor(message: string) {
+    super('REMOTE_DELETE_FAILED', message);
+    this.name = 'RemoteBranchDeleteFailedError';
+  }
+}
+
+const MAX_REMOTE_DELETE_OUTPUT_LENGTH = 2000;
+const URL_USERINFO_PATTERN = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/\s@]+@/g;
+const REMOTE_REF_MISSING_PATTERN = /remote ref does not exist|unable to delete .*remote ref does not exist/i;
+
+function redactRemoteDeleteText(raw: string): string {
+  const withoutCredentials = raw.replace(URL_USERINFO_PATTERN, '$1***@');
+  const withoutControlChars = withoutCredentials.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+  const trimmed = withoutControlChars.trim();
+  if (trimmed.length <= MAX_REMOTE_DELETE_OUTPUT_LENGTH) return trimmed;
+  // Reserve one code unit for the ellipsis and never split a surrogate pair.
+  let end = MAX_REMOTE_DELETE_OUTPUT_LENGTH - 1;
+  const lastUnit = trimmed.charCodeAt(end - 1);
+  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) end -= 1;
+  return `${trimmed.slice(0, end)}…`;
+}
+
+/**
+ * Deletes a remote branch on one configured remote (`git push --delete -- <remote> <branch>`).
+ * Accepts only an existing local remote-tracking shortName (`remote/branch`), never forces,
+ * never passes a `:branch` refspec, and leaves local branches, upstream config, and other
+ * remotes untouched. The remote is resolved by longest-prefix match without fallback.
+ */
+export async function deleteRemoteBranch(
+  repoPath: string,
+  trackingRef: string,
+): Promise<{ output: string }> {
+  if (typeof trackingRef !== 'string') {
+    throw new RemoteBranchInvalidError('Remote branch must be a remote-tracking branch, e.g. origin/main');
+  }
+  const clean = trackingRef.trim();
+  if (
+    !clean ||
+    clean.startsWith('-') ||
+    clean.startsWith('refs/') ||
+    CONTROL_CHAR_PATTERN.test(clean)
+  ) {
+    throw new RemoteBranchInvalidError('Remote branch must be a remote-tracking branch, e.g. origin/main');
+  }
+
+  const remotesRes = await runGit(repoPath, ['remote'], { readOnly: true });
+  const remotes = remotesRes.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  const remoteCandidate = remotes.find((name) => clean.startsWith(`${name}/`));
+  if (!remoteCandidate) {
+    throw new RemoteBranchInvalidError(`Remote branch must start with a configured remote: ${clean}`);
+  }
+
+  let safeRemote: string;
+  try {
+    safeRemote = assertSafeRemoteName(remoteCandidate);
+  } catch {
+    throw new RemoteBranchInvalidError(`Unsupported remote name: ${remoteCandidate}`);
+  }
+
+  const branchPart = clean.slice(remoteCandidate.length + 1);
+  if (
+    !branchPart ||
+    branchPart === 'HEAD' ||
+    branchPart.endsWith('/HEAD') ||
+    branchPart.startsWith('refs/') ||
+    branchPart.startsWith('-') ||
+    CONTROL_CHAR_PATTERN.test(branchPart)
+  ) {
+    throw new RemoteBranchInvalidError(`Invalid remote branch name: ${clean}`);
+  }
+
+  const refCheck = await runGit(repoPath, ['check-ref-format', `refs/heads/${branchPart}`], {
+    allowNonZeroExit: true,
+    readOnly: true,
+  });
+  if (refCheck.exitCode !== 0) {
+    throw new RemoteBranchInvalidError(`Invalid remote branch name: ${clean}`);
+  }
+
+  const exists = await runGit(
+    repoPath,
+    ['show-ref', '--verify', '--quiet', `refs/remotes/${clean}`],
+    { allowNonZeroExit: true, readOnly: true },
+  );
+  if (exists.exitCode !== 0) {
+    throw new RemoteBranchNotFoundError(`Remote branch not found: ${clean}`);
+  }
+
+  try {
+    const res = await runGit(repoPath, ['push', '--delete', '--', safeRemote, branchPart], {
+      timeoutMs: 40_000,
+    });
+    invalidateRepoCodeCache(repoPath);
+    const rawOutput = (res.stdout + '\n' + res.stderr).trim() || `Deleted remote branch ${clean}.`;
+    return { output: redactRemoteDeleteText(rawOutput) };
+  } catch (err) {
+    if (err instanceof GitCommandError) {
+      const detail = redactRemoteDeleteText(err.stderr.trim() || err.message);
+      if (REMOTE_REF_MISSING_PATTERN.test(detail)) {
+        throw new RemoteBranchNotFoundError(`Remote branch not found on remote: ${clean}`);
+      }
+      throw new RemoteBranchDeleteFailedError(
+        detail || `Failed to delete remote branch: ${clean}`,
+      );
+    }
+    throw err;
+  }
+}
+
 const STASH_REF_PATTERN = /^stash@\{(\d+)\}$/;
 
 export function assertStashRef(ref: string): string {

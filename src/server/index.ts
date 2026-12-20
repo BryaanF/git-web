@@ -13,10 +13,16 @@ import { GitCommandError } from './git/runner.ts';
 import {
   addRemote,
   applyStash,
+  BranchCurrentError,
+  BranchInUseError,
+  BranchNotFoundError,
+  BranchNotMergedError,
   checkoutBranch,
   createCommit,
   createStash,
   createTrackingBranch,
+  deleteBranch,
+  deleteRemoteBranch,
   discardChanges,
   dropStash,
   fetchRemote,
@@ -36,6 +42,10 @@ import {
   listStashes,
   pullBranch,
   pushBranch,
+  RemoteBranchDeleteError,
+  RemoteBranchDeleteFailedError,
+  RemoteBranchInvalidError,
+  RemoteBranchNotFoundError,
   removeRemote,
   setBranchUpstream,
   setRemoteUrl,
@@ -823,6 +833,85 @@ export function createGitDockApp(options: CreateAppOptions): Hono {
       const status = await getRepoStatus(repo);
       return c.json({ status });
     } catch (err) {
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.delete('/api/repos/:id/branches/remote', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const body = (await c.req.json().catch(() => null)) as { branch?: unknown } | null;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return c.json(
+          {
+            error: 'Request body must be a JSON object with a branch string',
+            code: 'REMOTE_BRANCH_INVALID',
+          },
+          400,
+        );
+      }
+      if (typeof body.branch !== 'string' || !body.branch.trim()) {
+        return c.json({ error: 'branch is required', code: 'REMOTE_BRANCH_INVALID' }, 400);
+      }
+      const res = await deleteRemoteBranch(repo.path, body.branch);
+      const status = await getRepoStatus(repo);
+      return c.json({ ...res, status });
+    } catch (err) {
+      if (err instanceof RemoteBranchInvalidError) {
+        return c.json({ error: err.message, code: err.code }, 400);
+      }
+      if (err instanceof RemoteBranchNotFoundError) {
+        return c.json({ error: err.message, code: err.code }, 404);
+      }
+      if (err instanceof RemoteBranchDeleteFailedError) {
+        return c.json({ error: err.message, code: err.code }, 502);
+      }
+      if (err instanceof RemoteBranchDeleteError) {
+        const status =
+          err.code === 'REMOTE_BRANCH_NOT_FOUND'
+            ? 404
+            : err.code === 'REMOTE_BRANCH_INVALID'
+              ? 400
+              : 502;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      const parsed = parseErrorPayload(err);
+      return c.json({ error: parsed.message }, parsed.status);
+    }
+  });
+
+  app.delete('/api/repos/:id/branches', async (c) => {
+    try {
+      const repo = resolveRepo(c.req.param('id'));
+      const body = (await c.req.json().catch(() => null)) as
+        | { branch?: unknown; force?: unknown }
+        | null;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return c.json({ error: 'Request body must be a JSON object with a branch string' }, 400);
+      }
+      if (typeof body.branch !== 'string') {
+        return c.json({ error: 'branch is required' }, 400);
+      }
+      if (body.force !== undefined && typeof body.force !== 'boolean') {
+        return c.json({ error: 'force must be a boolean' }, 400);
+      }
+      await deleteBranch(repo.path, body.branch, body.force === true);
+      const status = await getRepoStatus(repo);
+      return c.json({ status });
+    } catch (err) {
+      if (err instanceof BranchNotMergedError) {
+        return c.json({ error: err.message, code: err.code }, 409);
+      }
+      if (err instanceof BranchCurrentError) {
+        return c.json({ error: err.message, code: err.code }, 409);
+      }
+      if (err instanceof BranchNotFoundError) {
+        return c.json({ error: err.message, code: err.code }, 404);
+      }
+      if (err instanceof BranchInUseError) {
+        return c.json({ error: err.message, code: err.code }, 409);
+      }
       const parsed = parseErrorPayload(err);
       return c.json({ error: parsed.message }, parsed.status);
     }

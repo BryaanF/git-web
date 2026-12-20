@@ -57,6 +57,18 @@ export class ApiAuthError extends Error {
   }
 }
 
+export class ApiRequestError extends Error {
+  readonly status: number;
+  readonly code: string | undefined;
+
+  constructor(message: string, status: number, code: string | undefined) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(init.headers);
@@ -79,9 +91,13 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     throw new ApiAuthError(body.error ?? 'Pairing token required');
   }
 
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: unknown };
   if (!res.ok) {
-    throw new Error(data.error ?? `Request failed (${res.status})`);
+    throw new ApiRequestError(
+      data.error ?? `Request failed (${res.status})`,
+      res.status,
+      typeof data.code === 'string' ? data.code : undefined,
+    );
   }
   return data;
 }
@@ -425,6 +441,24 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({ branch, upstream }),
+      },
+    ),
+
+  deleteBranch: (repoId: string, branch: string, force = false) =>
+    requestJson<{ status: RepoStatusSummary }>(
+      `/api/repos/${encodeURIComponent(repoId)}/branches`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ branch, force }),
+      },
+    ),
+
+  deleteRemoteBranch: (repoId: string, branch: string) =>
+    requestJson<{ status: RepoStatusSummary; output: string }>(
+      `/api/repos/${encodeURIComponent(repoId)}/branches/remote`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ branch }),
       },
     ),
 

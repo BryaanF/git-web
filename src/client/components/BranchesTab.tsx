@@ -1,7 +1,9 @@
 import { Check, GitBranch, Link2, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { BranchItem, RemoteInfo, RepoStatusSummary } from '../../shared/types.ts';
-import { api } from '../api.ts';
+import { ApiRequestError, api } from '../api.ts';
+import { DeleteBranchDialog } from './DeleteBranchDialog.tsx';
+import { DeleteRemoteBranchDialog } from './DeleteRemoteBranchDialog.tsx';
 
 interface BranchesTabProps {
   repoId: string;
@@ -10,6 +12,7 @@ interface BranchesTabProps {
   onRefresh: () => void;
   onCheckout: (branch: string, create: boolean) => Promise<void>;
   onStatusUpdated: (status: RepoStatusSummary) => void;
+  initialFilter?: 'local' | 'remote';
 }
 
 export function BranchesTab({
@@ -19,10 +22,11 @@ export function BranchesTab({
   onRefresh,
   onCheckout,
   onStatusUpdated,
+  initialFilter = 'local',
 }: BranchesTabProps) {
   const [newBranch, setNewBranch] = useState('');
   const [busyBranch, setBusyBranch] = useState<string | null>(null);
-  const [filter, setFilter] = useState<'local' | 'remote'>('local');
+  const [filter, setFilter] = useState<'local' | 'remote'>(initialFilter);
   const [error, setError] = useState<string | null>(null);
 
   const [remotes, setRemotes] = useState<RemoteInfo[]>([]);
@@ -39,6 +43,15 @@ export function BranchesTab({
   const [upstreamSelection, setUpstreamSelection] = useState('');
   const [busyUpstream, setBusyUpstream] = useState<string | null>(null);
   const [upstreamError, setUpstreamError] = useState<string | null>(null);
+
+  const [deleteTarget, setDeleteTarget] = useState<BranchItem | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteForceRequired, setDeleteForceRequired] = useState(false);
+  const [remoteDeleteTarget, setRemoteDeleteTarget] = useState<BranchItem | null>(null);
+  const [remoteDeleteBusy, setRemoteDeleteBusy] = useState(false);
+  const [remoteDeleteError, setRemoteDeleteError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const filtered = branches.filter((b) => (filter === 'remote' ? b.isRemote : !b.isRemote));
   const localBranches = branches.filter((b) => !b.isRemote);
@@ -72,6 +85,14 @@ export function BranchesTab({
     setUpstreamSelection('');
     setUpstreamError(null);
     setBusyUpstream(null);
+    setDeleteTarget(null);
+    setDeleteBusy(false);
+    setDeleteError(null);
+    setDeleteForceRequired(false);
+    setRemoteDeleteTarget(null);
+    setRemoteDeleteBusy(false);
+    setRemoteDeleteError(null);
+    setNotice(null);
     api
       .listRemotes(repoId)
       .then((res) => {
@@ -93,6 +114,7 @@ export function BranchesTab({
   const handleCheckout = async (shortName: string, create = false) => {
     setBusyBranch(shortName);
     setError(null);
+    setNotice(null);
     try {
       await onCheckout(shortName, create);
       if (create) setNewBranch('');
@@ -173,6 +195,7 @@ export function BranchesTab({
     if (!upstream || busyUpstream !== null) return;
     setBusyUpstream(branchName);
     setUpstreamError(null);
+    setNotice(null);
     try {
       const res = await api.setBranchUpstream(repoId, branchName, upstream);
       onStatusUpdated(res.status);
@@ -189,6 +212,7 @@ export function BranchesTab({
     if (busyUpstream !== null) return;
     setBusyUpstream(branchName);
     setUpstreamError(null);
+    setNotice(null);
     try {
       const res = await api.unsetBranchUpstream(repoId, branchName);
       onStatusUpdated(res.status);
@@ -215,6 +239,65 @@ export function BranchesTab({
       setBusyUpstream(null);
     }
   };
+
+  const handleDeleteBranch = async (branch: BranchItem, force: boolean) => {
+    if (deleteBusy) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    setNotice(null);
+    try {
+      const res = await api.deleteBranch(repoId, branch.shortName, force);
+      setDeleteTarget(null);
+      setDeleteForceRequired(false);
+      setNotice(`Deleted branch ${branch.shortName}`);
+      onStatusUpdated(res.status);
+      onRefresh();
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'BRANCH_NOT_MERGED') {
+        setDeleteForceRequired(true);
+      } else {
+        setDeleteError(err instanceof Error ? err.message : 'Failed to delete branch');
+      }
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const closeDeleteDialog = () => {
+    if (deleteBusy) return;
+    setDeleteTarget(null);
+    setDeleteError(null);
+    setDeleteForceRequired(false);
+  };
+
+  const handleDeleteRemoteBranch = async (branch: BranchItem) => {
+    if (remoteDeleteBusy) return;
+    setRemoteDeleteBusy(true);
+    setRemoteDeleteError(null);
+    setNotice(null);
+    try {
+      const res = await api.deleteRemoteBranch(repoId, branch.shortName);
+      setRemoteDeleteTarget(null);
+      setNotice(`Deleted remote branch ${branch.shortName}`);
+      onStatusUpdated(res.status);
+      onRefresh();
+    } catch (err) {
+      setRemoteDeleteError(
+        err instanceof Error ? err.message : 'Failed to delete remote branch',
+      );
+    } finally {
+      setRemoteDeleteBusy(false);
+    }
+  };
+
+  const closeRemoteDeleteDialog = () => {
+    if (remoteDeleteBusy) return;
+    setRemoteDeleteTarget(null);
+    setRemoteDeleteError(null);
+  };
+
+  const branchActionsBusy =
+    busyBranch !== null || busyUpstream !== null || busyRemote !== null || deleteBusy;
 
   const remoteControlsDisabled = busyRemote !== null;
 
@@ -522,6 +605,11 @@ export function BranchesTab({
       )}
 
       {upstreamError && <p className="text-xs text-rose-400">{upstreamError}</p>}
+      {notice && (
+        <p role="status" className="text-xs text-emerald-400">
+          {notice}
+        </p>
+      )}
 
       <div className="space-y-2">
         {filtered.map((branch) => (
@@ -580,6 +668,26 @@ export function BranchesTab({
                 )}
               </div>
 
+              {branch.isRemote && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={branchActionsBusy || remoteDeleteBusy}
+                    aria-label={`Delete remote branch ${branch.shortName}`}
+                    title="Delete remote branch"
+                    onClick={() => {
+                      setRemoteDeleteError(null);
+                      setNotice(null);
+                      setRemoteDeleteTarget(branch);
+                    }}
+                    className="inline-flex min-h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#30363d] bg-[#21262d] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                    Delete
+                  </button>
+                </div>
+              )}
+
               {!branch.isRemote && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -629,6 +737,25 @@ export function BranchesTab({
                       {busyBranch === branch.shortName ? 'Switching...' : 'Checkout'}
                     </button>
                   )}
+                  {!branch.isCurrent && (
+                    <button
+                      type="button"
+                      disabled={branchActionsBusy}
+                      aria-label={`Delete branch ${branch.shortName}`}
+                      title="Delete local branch"
+                      onClick={() => {
+                        if (upstreamEditingBranch === branch.shortName) resetUpstreamEditor();
+                        setDeleteError(null);
+                        setDeleteForceRequired(false);
+                        setNotice(null);
+                        setDeleteTarget(branch);
+                      }}
+                      className="inline-flex min-h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#30363d] bg-[#21262d] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                      Delete
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -675,6 +802,28 @@ export function BranchesTab({
           </div>
         ))}
       </div>
+
+      {deleteTarget && (
+        <DeleteBranchDialog
+          branch={deleteTarget}
+          busy={deleteBusy}
+          error={deleteError}
+          forceRequired={deleteForceRequired}
+          onClose={closeDeleteDialog}
+          onConfirm={() => void handleDeleteBranch(deleteTarget, false)}
+          onForceConfirm={() => void handleDeleteBranch(deleteTarget, true)}
+        />
+      )}
+
+      {remoteDeleteTarget && (
+        <DeleteRemoteBranchDialog
+          branch={remoteDeleteTarget}
+          busy={remoteDeleteBusy}
+          error={remoteDeleteError}
+          onClose={closeRemoteDeleteDialog}
+          onConfirm={() => void handleDeleteRemoteBranch(remoteDeleteTarget)}
+        />
+      )}
     </div>
   );
 }
