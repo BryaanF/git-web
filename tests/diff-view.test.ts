@@ -185,12 +185,26 @@ test('ChangesTab unifies staged/unstaged into Changes with checkboxes, collapsib
       hasRemote: true,
       remoteName: 'origin',
       staged: [
-        { path: 'src/both.ts', status: 'modified', section: 'staged' },
-        { path: 'src/renamed.ts', oldPath: 'src/old.ts', status: 'renamed', section: 'staged' },
+        { path: 'src/both.ts', status: 'modified', section: 'staged', additions: 3, deletions: 1 },
+        {
+          path: 'src/renamed.ts',
+          oldPath: 'src/old.ts',
+          status: 'renamed',
+          section: 'staged',
+          additions: 1,
+          deletions: 1,
+        },
       ],
       unstaged: [
-        { path: 'src/both.ts', status: 'modified', section: 'unstaged' },
-        { path: 'src/fresh.ts', status: 'untracked', section: 'unstaged', isUntracked: true },
+        { path: 'src/both.ts', status: 'modified', section: 'unstaged', additions: 3, deletions: 1 },
+        {
+          path: 'src/fresh.ts',
+          status: 'untracked',
+          section: 'unstaged',
+          isUntracked: true,
+          additions: 2,
+          deletions: 0,
+        },
       ],
       conflicted: [],
       lastRefreshedAt: '2026-01-01T00:00:00.000Z',
@@ -230,6 +244,15 @@ test('ChangesTab unifies staged/unstaged into Changes with checkboxes, collapsib
     assert.ok(expandedHtml.includes('title="Collapse Stashed Changes"'));
     assert.ok(expandedHtml.includes('Changes (3)'));
     assert.ok(expandedHtml.includes('3/3 selected'));
+    // Aggregate line totals (+3-1, +2-0, +1-1) render as separate emerald/rose spans.
+    assert.ok(
+      expandedHtml.includes('<span class="text-emerald-400">+6</span>'),
+      'Expected aggregate additions in Changes header',
+    );
+    assert.ok(
+      expandedHtml.includes('<span class="text-rose-400">-2</span>'),
+      'Expected aggregate deletions in Changes header',
+    );
     assert.ok(expandedHtml.includes('Include src/both.ts in commit'));
     assert.ok(expandedHtml.includes('Include src/fresh.ts in commit'));
     assert.ok(expandedHtml.includes('Include src/renamed.ts in commit'));
@@ -547,6 +570,14 @@ test('HistoryTab CommitDetailPanel renders changed files and code diff side by s
 
     assert.ok(desktopHtml.includes('3 changed files'), 'Expected GitHub Desktop changed files count header');
     assert.ok(desktopHtml.includes('+13') && desktopHtml.includes('-2'), 'Expected aggregate commit diff totals');
+    const filesHeaderStart = desktopHtml.indexOf('3 changed files');
+    const filesHeaderEnd = desktopHtml.indexOf('title="src/first.ts"');
+    const filesHeaderHtml = desktopHtml.slice(filesHeaderStart, filesHeaderEnd);
+    assert.ok(
+      filesHeaderHtml.includes('<span class="text-emerald-400">+13</span>') &&
+        filesHeaderHtml.includes('<span class="text-rose-400">-2</span>'),
+      'Expected aggregate commit diff totals beside changed files count in file list header',
+    );
     assert.ok(firstPos >= 0 && middlePos > firstPos && lastPos > middlePos, 'Expected all changed files listed contiguously');
     assert.ok(diffMarkerPos > lastPos, 'Expected side-by-side code diff pane separate from and after the changed files list');
     assert.ok(diffLinePos > diffMarkerPos, 'Expected rendered diff hunks inside the diff pane');

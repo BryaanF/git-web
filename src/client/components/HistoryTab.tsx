@@ -348,6 +348,15 @@ export function CommitDetailPanel({
           <div className="flex min-h-0 flex-col lg:border-r lg:border-[#30363d] lg:bg-[#161b22]/35">
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#30363d]/70 bg-[#161b22]/80 px-4 py-2 lg:border-[#30363d] lg:px-3 lg:py-1.5">
               <span className="text-xs font-semibold text-[#c9d1d9]">{changedFilesLabel}</span>
+              {commitDiffTotals.hasTextStats && (
+                <span
+                  className="flex shrink-0 items-center gap-1 font-mono text-[11px] font-semibold"
+                  title="Total additions and deletions across all changed files in this commit"
+                >
+                  <span className="text-emerald-400">+{commitDiffTotals.additions}</span>
+                  <span className="text-rose-400">-{commitDiffTotals.deletions}</span>
+                </span>
+              )}
             </div>
 
             <div

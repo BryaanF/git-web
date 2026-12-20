@@ -32,6 +32,7 @@ import {
   mapXYCodeToStatus,
   parseDiffFilesOutputZ,
   parseUnifiedPatch,
+  type ParsedGitStatus,
 } from './parsers.ts';
 import { GitCommandError, runGit, runGitBinaryWithInput } from './runner.ts';
 import { readGitStatus } from './status.ts';
@@ -279,8 +280,95 @@ async function readLocalRemoteNamesFast(repoPath: string): Promise<string[] | nu
   }
 }
 
+interface WorkingTreeStat {
+  additions?: number;
+  deletions?: number;
+  isBinary?: boolean;
+}
+
+const MAX_UNTRACKED_STAT_FILES = 200;
+
+/**
+ * Reads per-file tracked line stats with one read-only `git diff HEAD --numstat`
+ * pass, falling back to `--cached` for unborn HEAD repositories. Runs
+ * concurrently with `readGitStatus()` so `/status` does not pay for two git
+ * reads sequentially. Failures simply return an empty map.
+ */
+async function readWorkingTreeDiffStats(repoPath: string): Promise<Map<string, WorkingTreeStat>> {
+  const statsByPath = new Map<string, WorkingTreeStat>();
+
+  try {
+    const headRes = await runGit(repoPath, ['diff', 'HEAD', '--numstat', '-z', '-M'], {
+      allowNonZeroExit: true,
+      readOnly: true,
+    });
+    let numstat = headRes.exitCode === 0 ? headRes.stdout : null;
+    if (numstat === null) {
+      const cachedRes = await runGit(repoPath, ['diff', '--cached', '--numstat', '-z', '-M'], {
+        allowNonZeroExit: true,
+        readOnly: true,
+      });
+      numstat = cachedRes.exitCode === 0 ? cachedRes.stdout : '';
+    }
+    for (const file of parseDiffFilesOutputZ(numstat, '')) {
+      statsByPath.set(file.path, {
+        additions: file.additions,
+        deletions: file.deletions,
+        isBinary: file.isBinary,
+      });
+    }
+  } catch {
+    // Status must stay resilient when numstat computation fails.
+  }
+  return statsByPath;
+}
+
+/**
+ * Attaches per-file working-tree line stats (`additions`/`deletions`) to the
+ * parsed status entries, merging pre-fetched tracked diff stats with bounded
+ * worktree reads for untracked files. Failures or oversized files simply leave
+ * the optional stats unset.
+ */
+async function attachWorkingTreeStats(
+  repoPath: string,
+  parsed: ParsedGitStatus,
+  statsByPath: Map<string, WorkingTreeStat>,
+): Promise<void> {
+  const untrackedPaths: string[] = [];
+  const seenUntracked = new Set<string>();
+  for (const file of parsed.unstaged) {
+    if (!file.isUntracked || statsByPath.has(file.path) || seenUntracked.has(file.path)) continue;
+    seenUntracked.add(file.path);
+    untrackedPaths.push(file.path);
+  }
+  await Promise.all(
+    untrackedPaths.slice(0, MAX_UNTRACKED_STAT_FILES).map(async (filePath) => {
+      const read = await readWorktreeText(repoPath, filePath);
+      if (read.isBinary) {
+        statsByPath.set(filePath, { additions: 0, deletions: 0, isBinary: true });
+      } else if (typeof read.text === 'string') {
+        statsByPath.set(filePath, { additions: countTextLines(read.text), deletions: 0 });
+      }
+    }),
+  );
+
+  for (const list of [parsed.unstaged, parsed.staged]) {
+    for (const file of list) {
+      const stat = statsByPath.get(file.path);
+      if (!stat) continue;
+      if (stat.isBinary) file.isBinary = true;
+      if (typeof stat.additions === 'number') file.additions = stat.additions;
+      if (typeof stat.deletions === 'number') file.deletions = stat.deletions;
+    }
+  }
+}
+
 export async function getRepoStatus(repo: RepoEntry): Promise<RepoStatusSummary> {
-  const parsed = await readGitStatus(repo.path);
+  const [parsed, diffStats] = await Promise.all([
+    readGitStatus(repo.path),
+    readWorkingTreeDiffStats(repo.path),
+  ]);
+  await attachWorkingTreeStats(repo.path, parsed, diffStats);
   let hasRemote = Boolean(parsed.upstream);
   let remoteName = parsed.upstream ? parsed.upstream.split('/')[0] : null;
 

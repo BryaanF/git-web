@@ -62,6 +62,9 @@ export interface WorkingChangeEntry {
   isUntracked: boolean;
   hasStaged: boolean;
   hasUnstaged: boolean;
+  additions?: number;
+  deletions?: number;
+  isBinary?: boolean;
 }
 
 /**
@@ -107,6 +110,7 @@ export function buildUnifiedWorkingChanges(status: RepoStatusSummary): WorkingCh
       unifiedStatus = staged?.status ?? 'modified';
     }
 
+    const statSource = staged ?? unstaged;
     entries.push({
       path: filePath,
       ...(oldPath ? { oldPath } : {}),
@@ -115,6 +119,9 @@ export function buildUnifiedWorkingChanges(status: RepoStatusSummary): WorkingCh
       isUntracked,
       hasStaged: Boolean(staged),
       hasUnstaged: Boolean(unstaged),
+      ...(typeof statSource?.additions === 'number' ? { additions: statSource.additions } : {}),
+      ...(typeof statSource?.deletions === 'number' ? { deletions: statSource.deletions } : {}),
+      ...(statSource?.isBinary !== undefined ? { isBinary: statSource.isBinary } : {}),
     });
   }
 
@@ -175,6 +182,7 @@ interface CollapsibleChangeSectionProps {
   borderClassName: string;
   dotClassName: string;
   titleClassName: string;
+  lineStats?: { additions: number; deletions: number };
   leadingControl?: ReactNode;
   action?: ReactNode;
   children: ReactNode;
@@ -189,6 +197,7 @@ function CollapsibleChangeSection({
   borderClassName,
   dotClassName,
   titleClassName,
+  lineStats,
   leadingControl,
   action,
   children,
@@ -217,6 +226,12 @@ function CollapsibleChangeSection({
             <h3 className={`truncate text-xs font-semibold uppercase tracking-wider ${titleClassName}`}>
               {title} ({count})
             </h3>
+            {lineStats && (
+              <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] font-semibold">
+                <span className="text-emerald-400">+{lineStats.additions}</span>
+                <span className="text-rose-400">-{lineStats.deletions}</span>
+              </span>
+            )}
           </button>
         </div>
         {action}
@@ -289,6 +304,21 @@ export function ChangesTab({
   const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
 
   const changes = useMemo(() => buildUnifiedWorkingChanges(status), [status]);
+
+  const changeLineStats = useMemo(() => {
+    let additions = 0;
+    let deletions = 0;
+    let hasStats = false;
+    for (const entry of changes) {
+      if (entry.isBinary) continue;
+      if (typeof entry.additions === 'number' && typeof entry.deletions === 'number') {
+        hasStats = true;
+        additions += entry.additions;
+        deletions += entry.deletions;
+      }
+    }
+    return hasStats ? { additions, deletions } : undefined;
+  }, [changes]);
 
   const flatWorkingItems = useMemo(() => {
     if (filter === 'stashed') return [];
@@ -1283,6 +1313,7 @@ export function ChangesTab({
                   sectionKey="changes"
                   title="Changes"
                   count={changes.length}
+                  lineStats={changeLineStats}
                   collapsed={collapsedSections.changes}
                   onToggleCollapse={() => toggleSectionCollapse('changes')}
                   borderClassName="border-[#30363d]"

@@ -155,6 +155,80 @@ test('getRepoStatus expands new folders into individual untracked files', async 
   }
 });
 
+test('getRepoStatus attaches additions/deletions for tracked, staged, and untracked files', async () => {
+  const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-stats-'));
+  const repoPath = path.join(tmpBase, 'repo');
+
+  try {
+    await fs.mkdir(repoPath, { recursive: true });
+    await runGit(repoPath, ['init', '--initial-branch=main']);
+    await runGit(repoPath, ['config', 'user.name', 'Test User']);
+    await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+    await fs.writeFile(
+      path.join(repoPath, 'tracked.ts'),
+      'line one\nline two\nline three\n',
+      'utf8',
+    );
+    await runGit(repoPath, ['add', '-A']);
+    await runGit(repoPath, ['commit', '-m', 'Initial commit']);
+
+    // Tracked modified (unstaged): replace one line
+    await fs.writeFile(
+      path.join(repoPath, 'tracked.ts'),
+      'line one\nline 2 changed\nline three\n',
+      'utf8',
+    );
+    // Staged new file: 2 added lines
+    await fs.writeFile(path.join(repoPath, 'staged.ts'), 'export const a = 1;\nexport const b = 2;\n', 'utf8');
+    await runGit(repoPath, ['add', 'staged.ts']);
+    // Untracked new file: 3 lines
+    await fs.mkdir(path.join(repoPath, 'notes'), { recursive: true });
+    await fs.writeFile(path.join(repoPath, 'notes', 'new.md'), '# Title\n- one\n- two\n', 'utf8');
+
+    const repo = {
+      id: 'stats',
+      name: 'stats',
+      path: repoPath,
+      addedAt: new Date().toISOString(),
+    };
+    const status = await getRepoStatus(repo);
+
+    const tracked = status.unstaged.find((f) => f.path === 'tracked.ts');
+    assert.ok(tracked, 'Expected tracked.ts in unstaged');
+    assert.equal(tracked.additions, 1);
+    assert.equal(tracked.deletions, 1);
+
+    const staged = status.staged.find((f) => f.path === 'staged.ts');
+    assert.ok(staged, 'Expected staged.ts in staged');
+    assert.equal(staged.additions, 2);
+    assert.equal(staged.deletions, 0);
+
+    const untracked = status.unstaged.find((f) => f.path === 'notes/new.md');
+    assert.ok(untracked, 'Expected notes/new.md in unstaged');
+    assert.equal(untracked.additions, 3);
+    assert.equal(untracked.deletions, 0);
+
+    // Unborn HEAD repository (no commits yet) stays safe and reports cached stats.
+    const unbornPath = path.join(tmpBase, 'unborn');
+    await fs.mkdir(unbornPath, { recursive: true });
+    await runGit(unbornPath, ['init', '--initial-branch=main']);
+    await fs.writeFile(path.join(unbornPath, 'first.txt'), 'alpha\nbeta\n', 'utf8');
+    await runGit(unbornPath, ['add', 'first.txt']);
+    const unbornStatus = await getRepoStatus({
+      id: 'unborn',
+      name: 'unborn',
+      path: unbornPath,
+      addedAt: new Date().toISOString(),
+    });
+    const unbornFile = unbornStatus.staged.find((f) => f.path === 'first.txt');
+    assert.ok(unbornFile, 'Expected staged first.txt in unborn repo');
+    assert.equal(unbornFile.additions, 2);
+    assert.equal(unbornFile.deletions, 0);
+  } finally {
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});
+
 test('getRepoTree marks working-tree and last-commit files, and serves cached file content', async () => {
   const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdock-code-'));
   const repoPath = path.join(tmpBase, 'repo');
