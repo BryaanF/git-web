@@ -46,7 +46,7 @@ Whenever asked to **commit** changes or prepare commits/PRs in this repository, 
 | Command | Purpose |
 | :--- | :--- |
 | `npm run dev` / `dev:pick` | Dev runner (backend watch + Vite HMR + auto proxy) / interactive port picker |
-| `npm run start` / `start:ts` | Serve `/api/*` + `dist/client` (`start:ts` binds `127.0.0.1:8001` for Tailscale `:8443`) |
+| `npm run start` / `start:ts` | Serve `/api/*` + `dist/client` (`start:ts` binds `0.0.0.0:8001` for direct same-LAN access + Tailscale Serve `:8443` → `127.0.0.1:8001`; pairing token still required; `--host 127.0.0.1` for loopback-only) |
 | `npm run build` | `tsc --noEmit && vite build` into `dist/client` |
 | `npm run typecheck` | Static TS verification across `src/`, `scripts/`, `tests/`, `vite.config.ts` |
 | `npm test` / `npm run test:perf` | Native `node --test` suite / sequential SLA + bundle budget check |
