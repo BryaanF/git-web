@@ -396,8 +396,20 @@ test('CodeTab renders repository search, filters, and file-preview shell', async
     );
     assert.ok(html.includes('Explorer'));
     assert.ok(html.includes('Search files...'));
-    assert.ok(html.includes('Changed'));
-    assert.ok(html.includes('Added'));
+    assert.ok(html.includes('All (0)'));
+    assert.ok(html.includes('Modified (0)'));
+    assert.ok(html.includes('Added (0)'));
+    assert.ok(html.includes('Deleted (0)'));
+    assert.equal(html.includes('Changed'), false, 'Expected legacy Changed filter label removed');
+    assert.equal(html.includes('Changed & Added'), false);
+    const allPos = html.indexOf('All (0)');
+    const modifiedPos = html.indexOf('Modified (0)');
+    const addedPos = html.indexOf('Added (0)');
+    const deletedPos = html.indexOf('Deleted (0)');
+    assert.ok(
+      allPos >= 0 && modifiedPos > allPos && addedPos > modifiedPos && deletedPos > addedPos,
+      'Expected filter chips in order All, Modified, Added, Deleted',
+    );
     assert.ok(html.includes('Scanning repository files...'));
     assert.ok(html.includes('Select a file to inspect its source'));
   } finally {
@@ -435,7 +447,14 @@ test('CodeExplorer renders a collapsed folder tree and marks only changed files'
       }),
     );
     assert.ok(treeHtml.includes('>src<'));
-    assert.ok(treeHtml.includes('title="1 changed, 1 added inside"'));
+    assert.ok(treeHtml.includes('title="1 modified, 1 added inside"'));
+    assert.equal(treeHtml.includes('changed'), false);
+    const amberDotPos = treeHtml.indexOf('bg-amber-400/75');
+    const emeraldDotPos = treeHtml.indexOf('bg-emerald-400/75');
+    assert.ok(
+      amberDotPos >= 0 && emeraldDotPos > amberDotPos,
+      'Expected folder dots in order modified (amber), added (emerald), deleted (rose)',
+    );
     assert.ok(treeHtml.includes('README.md'));
     assert.equal(treeHtml.includes('title="src/App.tsx"'), false);
 
@@ -473,6 +492,105 @@ test('CodeExplorer renders a collapsed folder tree and marks only changed files'
     assert.ok(unchangedSearchHtml.includes('README.md'));
     assert.equal(unchangedSearchHtml.includes('>M</span>'), false);
     assert.equal(unchangedSearchHtml.includes('>A</span>'), false);
+  } finally {
+    await viteServer.close();
+  }
+});
+
+test('CodeExplorer tracks deleted folders with rose cue and deleted counts', async () => {
+  const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const viteServer = await createViteServer({
+    root: projectRoot,
+    logLevel: 'silent',
+    appType: 'custom',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+
+  try {
+    const { CodeExplorer } = (await viteServer.ssrLoadModule(
+      '/src/client/components/CodeExplorer.tsx',
+    )) as typeof import('../src/client/components/CodeExplorer.tsx');
+
+    const render = (files: RepoTreeFile[], searchQuery = '') =>
+      renderToStaticMarkup(
+        React.createElement(CodeExplorer, {
+          files,
+          selectedPath: null,
+          searchQuery,
+          onSelect: () => {},
+        }),
+      );
+
+    // Deleted-only folder: rose name + rose icon, "N deleted inside", no letter badge.
+    const deletedOnlyHtml = render([
+      { path: 'old/a.ts', status: 'deleted' },
+      { path: 'old/b.ts', status: 'deleted' },
+    ]);
+    assert.ok(deletedOnlyHtml.includes('title="2 deleted inside"'));
+    assert.ok(deletedOnlyHtml.includes('truncate text-rose-300">old</span>'));
+    assert.ok(deletedOnlyHtml.includes('text-rose-400/80'));
+    assert.ok(deletedOnlyHtml.includes('bg-rose-400/75'));
+    assert.ok(deletedOnlyHtml.includes('tabular-nums">2</span>'));
+    assert.equal(deletedOnlyHtml.includes('>D</span>'), false);
+    assert.equal(deletedOnlyHtml.includes('changed'), false);
+
+    // Nested deleted folders: top-level ancestor is deleted-styled because every
+    // descendant file is deleted (inner `gone/deep` row is only rendered when expanded).
+    const nestedHtml = render([{ path: 'gone/deep/c.ts', status: 'deleted' }]);
+    assert.ok(nestedHtml.includes('truncate text-rose-300">gone</span>'));
+    assert.ok(nestedHtml.includes('title="1 deleted inside"'));
+    assert.equal(nestedHtml.includes('>D</span>'), false);
+
+    // Mixed folder: summary lists modified then deleted, rose dot present, name/icon stay default.
+    const mixedHtml = render([
+      { path: 'src/App.tsx', status: 'modified' },
+      { path: 'src/Old.tsx', status: 'deleted' },
+    ]);
+    assert.ok(mixedHtml.includes('title="1 modified, 1 deleted inside"'));
+    assert.equal(mixedHtml.includes('changed'), false);
+    assert.ok(mixedHtml.includes('bg-amber-400/75'));
+    assert.ok(mixedHtml.includes('bg-rose-400/75'));
+    assert.ok(mixedHtml.includes('truncate">src</span>'));
+    assert.equal(mixedHtml.includes('truncate text-rose-300">src</span>'), false);
+    assert.equal(mixedHtml.includes('text-rose-400/80'), false);
+    assert.equal(mixedHtml.includes('>D</span>'), false);
+
+    // Folder with all three kinds lists modified, added, deleted in that order with dots in the same order.
+    const allKindsHtml = render([
+      { path: 'all/App.tsx', status: 'modified' },
+      { path: 'all/New.tsx', status: 'untracked', isUntracked: true },
+      { path: 'all/Old.tsx', status: 'deleted' },
+    ]);
+    assert.ok(allKindsHtml.includes('title="1 modified, 1 added, 1 deleted inside"'));
+    assert.equal(allKindsHtml.includes('changed'), false);
+    const allAmber = allKindsHtml.indexOf('bg-amber-400/75');
+    const allEmerald = allKindsHtml.indexOf('bg-emerald-400/75');
+    const allRose = allKindsHtml.indexOf('bg-rose-400/75');
+    assert.ok(allAmber >= 0 && allEmerald > allAmber && allRose > allEmerald);
+    assert.ok(allKindsHtml.includes('tabular-nums">3</span>'));
+
+    // Deleted + unchanged file in the same folder: rose dot/count, but not a deleted folder.
+    const keepHtml = render([
+      { path: 'keep/a.ts', status: 'deleted' },
+      { path: 'keep/b.ts', status: 'unchanged' },
+    ]);
+    assert.ok(keepHtml.includes('title="1 deleted inside"'));
+    assert.ok(keepHtml.includes('bg-rose-400/75'));
+    assert.ok(keepHtml.includes('truncate">keep</span>'));
+    assert.equal(keepHtml.includes('truncate text-rose-300">keep</span>'), false);
+    assert.equal(keepHtml.includes('text-rose-400/80'), false);
+
+    // Search still shows the deleted file's D badge.
+    const searchHtml = render(
+      [
+        { path: 'old/a.ts', status: 'deleted' },
+        { path: 'old/b.ts', status: 'deleted' },
+      ],
+      'a.ts',
+    );
+    assert.ok(searchHtml.includes('>D</span>'));
+    assert.ok(searchHtml.includes('old/a.ts'));
   } finally {
     await viteServer.close();
   }

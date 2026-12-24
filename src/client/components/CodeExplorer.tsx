@@ -51,8 +51,10 @@ interface TreeNode {
   path: string;
   kind: 'dir' | 'file';
   children: TreeNode[];
-  changedCount: number;
+  modifiedCount: number;
   addedCount: number;
+  deletedCount: number;
+  fileCount: number;
   file?: RepoTreeFile;
 }
 
@@ -63,20 +65,29 @@ function isAddedStatus(status: RepoTreeFile['status']): boolean {
 function aggregateChangeCounts(node: TreeNode): void {
   if (node.kind === 'file') {
     const status = node.file?.status ?? 'unchanged';
-    node.changedCount = status !== 'unchanged' && !isAddedStatus(status) ? 1 : 0;
+    node.fileCount = 1;
+    node.deletedCount = status === 'deleted' ? 1 : 0;
+    node.modifiedCount =
+      status !== 'unchanged' && status !== 'deleted' && !isAddedStatus(status) ? 1 : 0;
     node.addedCount = isAddedStatus(status) ? 1 : 0;
     return;
   }
 
-  let changedCount = 0;
+  let modifiedCount = 0;
   let addedCount = 0;
+  let deletedCount = 0;
+  let fileCount = 0;
   for (const child of node.children) {
     aggregateChangeCounts(child);
-    changedCount += child.changedCount;
+    modifiedCount += child.modifiedCount;
     addedCount += child.addedCount;
+    deletedCount += child.deletedCount;
+    fileCount += child.fileCount;
   }
-  node.changedCount = changedCount;
+  node.modifiedCount = modifiedCount;
   node.addedCount = addedCount;
+  node.deletedCount = deletedCount;
+  node.fileCount = fileCount;
 }
 
 function sortNodes(nodes: TreeNode[]): void {
@@ -95,8 +106,10 @@ function buildTree(files: RepoTreeFile[]): TreeNode[] {
     path: '',
     kind: 'dir',
     children: [],
-    changedCount: 0,
+    modifiedCount: 0,
     addedCount: 0,
+    deletedCount: 0,
+    fileCount: 0,
   };
   const directories = new Map<string, TreeNode>();
 
@@ -114,8 +127,10 @@ function buildTree(files: RepoTreeFile[]): TreeNode[] {
           path: currentPath,
           kind: 'dir',
           children: [],
-          changedCount: 0,
+          modifiedCount: 0,
           addedCount: 0,
+          deletedCount: 0,
+          fileCount: 0,
         };
         directories.set(currentPath, directory);
         parent.children.push(directory);
@@ -128,8 +143,10 @@ function buildTree(files: RepoTreeFile[]): TreeNode[] {
       path: file.path,
       kind: 'file',
       children: [],
-      changedCount: 0,
+      modifiedCount: 0,
       addedCount: 0,
+      deletedCount: 0,
+      fileCount: 0,
       file,
     });
   }
@@ -170,18 +187,21 @@ function FileStatusMark({ status }: { status: FileChangeStatus | 'unchanged' }) 
 }
 
 function FolderChangeMark({
-  changedCount,
+  modifiedCount,
   addedCount,
+  deletedCount,
 }: {
-  changedCount: number;
+  modifiedCount: number;
   addedCount: number;
+  deletedCount: number;
 }) {
-  const total = changedCount + addedCount;
+  const total = modifiedCount + addedCount + deletedCount;
   if (total === 0) return null;
 
   const details = [
-    changedCount > 0 ? `${changedCount} changed` : '',
+    modifiedCount > 0 ? `${modifiedCount} modified` : '',
     addedCount > 0 ? `${addedCount} added` : '',
+    deletedCount > 0 ? `${deletedCount} deleted` : '',
   ]
     .filter(Boolean)
     .join(', ');
@@ -191,8 +211,9 @@ function FolderChangeMark({
       title={`${details} inside`}
       className="ml-auto flex shrink-0 items-center gap-0.5 pl-2 text-[#8b949e]"
     >
-      {changedCount > 0 && <span className="h-1.5 w-1.5 rounded-full bg-amber-400/75" />}
+      {modifiedCount > 0 && <span className="h-1.5 w-1.5 rounded-full bg-amber-400/75" />}
       {addedCount > 0 && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/75" />}
+      {deletedCount > 0 && <span className="h-1.5 w-1.5 rounded-full bg-rose-400/75" />}
       <span className="font-mono text-[9px] tabular-nums">{total}</span>
     </span>
   );
@@ -275,6 +296,7 @@ export function CodeExplorer({ files, selectedPath, searchQuery, onSelect }: Cod
 
     if (node.kind === 'dir') {
       const isExpanded = expanded.has(node.path);
+      const isDeletedFolder = node.deletedCount > 0 && node.deletedCount === node.fileCount;
       return (
         <div key={node.path}>
           <button
@@ -290,13 +312,24 @@ export function CodeExplorer({ files, selectedPath, searchQuery, onSelect }: Cod
               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#8b949e]" />
             )}
             {isExpanded ? (
-              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#dcb67a]" />
+              <FolderOpen
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  isDeletedFolder ? 'text-rose-400/80' : 'text-[#dcb67a]'
+                }`}
+              />
             ) : (
-              <Folder className="h-3.5 w-3.5 shrink-0 text-[#dcb67a]" />
+              <Folder
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  isDeletedFolder ? 'text-rose-400/80' : 'text-[#dcb67a]'
+                }`}
+              />
             )}
-            <span className="truncate">{node.name}</span>
+            <span className={`truncate${isDeletedFolder ? ' text-rose-300' : ''}`}>
+              {node.name}
+            </span>
             <FolderChangeMark
-              changedCount={node.changedCount}
+              modifiedCount={node.modifiedCount}
+              deletedCount={node.deletedCount}
               addedCount={node.addedCount}
             />
           </button>

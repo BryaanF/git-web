@@ -45,12 +45,12 @@ import {
 } from './MobileDiffViewer.tsx';
 import { FileStatusBadge } from './StatusBadge.tsx';
 
-type CodeFilter = 'all' | 'changedAdded' | 'changed' | 'added';
+type CodeFilter = 'all' | 'modified' | 'added' | 'deleted';
 type DiffScope = 'working' | 'lastCommit';
 
 const MAX_CACHED_TREES = 5;
 const CODE_FILTER_STORAGE_KEY = 'gitdock_code_filter';
-const VALID_CODE_FILTERS: readonly CodeFilter[] = ['all', 'changedAdded', 'changed', 'added'];
+const VALID_CODE_FILTERS: readonly CodeFilter[] = ['all', 'modified', 'added', 'deleted'];
 
 function readStoredCodeFilter(): CodeFilter {
   if (typeof window === 'undefined') return 'all';
@@ -78,9 +78,9 @@ function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: n
 
 const FILTERS: Array<{ key: CodeFilter; label: string }> = [
   { key: 'all', label: 'All' },
-  { key: 'changedAdded', label: 'Changed & Added' },
-  { key: 'changed', label: 'Changed' },
+  { key: 'modified', label: 'Modified' },
   { key: 'added', label: 'Added' },
+  { key: 'deleted', label: 'Deleted' },
 ];
 
 function formatBytes(bytes: number): string {
@@ -97,6 +97,10 @@ function fileNameOf(filePath: string): string {
 
 function isAddedStatus(status: RepoTreeFile['status']): boolean {
   return status === 'added' || status === 'untracked' || status === 'copied';
+}
+
+function isModifiedStatus(status: RepoTreeFile['status']): boolean {
+  return status !== 'unchanged' && status !== 'deleted' && !isAddedStatus(status);
 }
 
 function gutterMarkClass(mark: SourceLineMarkKind | undefined): string {
@@ -833,21 +837,17 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
     const files = tree?.files ?? [];
     return {
       all: files.length,
-      changedAdded: files.filter((fileItem) => fileItem.status !== 'unchanged').length,
-      changed: files.filter(
-        (fileItem) => fileItem.status !== 'unchanged' && !isAddedStatus(fileItem.status),
-      ).length,
+      modified: files.filter((fileItem) => isModifiedStatus(fileItem.status)).length,
       added: files.filter((fileItem) => isAddedStatus(fileItem.status)).length,
+      deleted: files.filter((fileItem) => fileItem.status === 'deleted').length,
     };
   }, [tree]);
 
   const filteredFiles = useMemo(() => {
     return (tree?.files ?? []).filter((fileItem) => {
-      if (filter === 'changedAdded') return fileItem.status !== 'unchanged';
-      if (filter === 'changed') {
-        return fileItem.status !== 'unchanged' && !isAddedStatus(fileItem.status);
-      }
+      if (filter === 'modified') return isModifiedStatus(fileItem.status);
       if (filter === 'added') return isAddedStatus(fileItem.status);
+      if (filter === 'deleted') return fileItem.status === 'deleted';
       return true;
     });
   }, [tree, filter]);
@@ -976,8 +976,8 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
 
             {tree && (
               <div className="border-t border-[#2b2b2b] px-3 py-1.5 text-[10px] text-[#8b949e]">
-                {counts.all.toLocaleString()} files · {counts.changed.toLocaleString()} changed ·{' '}
-                {counts.added.toLocaleString()} added
+                {counts.all.toLocaleString()} files · {counts.modified.toLocaleString()} modified ·{' '}
+                {counts.added.toLocaleString()} added · {counts.deleted.toLocaleString()} deleted
               </div>
             )}
           </div>
@@ -994,7 +994,7 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
                 Select a file to inspect its source
               </h3>
               <p className="mt-1 max-w-sm text-xs text-[#8b949e]">
-                Browse folders like VS Code, search by path, and filter changed or added files.
+                Browse folders like VS Code, search by path, and filter modified, added, or deleted files.
               </p>
             </div>
           ) : viewMode === 'source' ? (

@@ -298,6 +298,31 @@ test('getRepoTree marks working-tree and last-commit files, and serves cached fi
     const deletedContent = await getRepoFileContent(repoPath, 'src/unchanged.ts');
     assert.equal(deletedContent.source, 'index');
     assert.ok(deletedContent.content?.includes('export const stable = 1;'));
+
+    // Deleted tracked folder: files stay in the tree as unstaged deletions, then staged ones.
+    await fs.mkdir(path.join(repoPath, 'obsolete'), { recursive: true });
+    await fs.writeFile(path.join(repoPath, 'obsolete', 'a.ts'), 'export const a = 1;\n');
+    await fs.writeFile(path.join(repoPath, 'obsolete', 'b.ts'), 'export const b = 2;\n');
+    await runGit(repoPath, ['add', 'obsolete']);
+    await runGit(repoPath, ['commit', '-m', 'Add obsolete folder']);
+
+    await fs.rm(path.join(repoPath, 'obsolete'), { recursive: true, force: true });
+    invalidateRepoCodeCache(repoPath);
+    const unstagedDeletedTree = await getRepoTree(repo);
+    for (const deletedPath of ['obsolete/a.ts', 'obsolete/b.ts']) {
+      const entry = unstagedDeletedTree.files.find((file) => file.path === deletedPath);
+      assert.equal(entry?.status, 'deleted', `Expected ${deletedPath} deleted after fs.rm`);
+      assert.equal(entry?.section, 'unstaged', `Expected ${deletedPath} unstaged after fs.rm`);
+    }
+
+    await runGit(repoPath, ['rm', '-r', '--quiet', 'obsolete']);
+    invalidateRepoCodeCache(repoPath);
+    const stagedDeletedTree = await getRepoTree(repo);
+    for (const deletedPath of ['obsolete/a.ts', 'obsolete/b.ts']) {
+      const entry = stagedDeletedTree.files.find((file) => file.path === deletedPath);
+      assert.equal(entry?.status, 'deleted', `Expected ${deletedPath} deleted after git rm`);
+      assert.equal(entry?.section, 'staged', `Expected ${deletedPath} staged after git rm`);
+    }
   } finally {
     await fs.rm(tmpBase, { recursive: true, force: true });
   }

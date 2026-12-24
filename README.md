@@ -4,7 +4,7 @@ Mobile-first web companion for GitHub Desktop workflows — inspect **whole repo
 
 ## Everyday Actions
 
-- **Browse code** in the VS Code-style Code tab: expand folders, search the full repository, filter changed/added files individually or combined, spot colored M/A file marks plus subtle parent-folder change dots, see added/modified line highlights and the deleted lines themselves directly in the source view (word-wrap on by default, with a change overview ruler for quick scrolling), and preview source or diff without leaving the workspace.
+- **Browse code** in the VS Code-style Code tab: expand folders, search the full repository, filter modified, added, or deleted files individually, spot colored M/A/D file marks plus subtle parent-folder modified/added/deleted change dots, see added/modified line highlights and the deleted lines themselves directly in the source view (word-wrap on by default, with a change overview ruler for quick scrolling), and preview source or diff without leaving the workspace.
 - **Select & commit changes** GitHub Desktop-style: inspect all changed files in one unified **Changes** list against `HEAD` with per-file checkboxes (auto-staged on commit), collapse/expand **Changes** and **Stashed Changes** (remembered across refreshes), and write commits with the 4-type commit composer.
 - **Stash** uncommitted work (with optional message and untracked files), inspect stashed file diffs, and **Pop**, **Apply**, or **Drop** saved stashes.
 - **Discard** uncommitted changes per file (staged or unstaged) or across the whole working tree. Untracked and newly added files are only deleted after an explicit opt-in.
