@@ -55,6 +55,12 @@ interface MobileDiffViewerProps {
   onNextFile?: () => void;
   filePositionLabel?: string;
   sectionLabel?: string;
+  /**
+   * When true, renders the diff header as a compact in-flow toolbar (no sticky
+   * positioning) and omits identity/navigation chrome already shown by a host
+   * pane header (Code tab). Defaults to false for ChangesTab/HistoryTab.
+   */
+  embeddedHeader?: boolean;
   /** Viewport offset used by the sticky diff header (override inside scroll panes). */
   stickyHeaderTopClassName?: string;
   emptyTitle?: string;
@@ -171,6 +177,7 @@ export function MobileDiffViewer({
   onNextFile,
   filePositionLabel,
   sectionLabel,
+  embeddedHeader = false,
   stickyHeaderTopClassName = 'top-[52px]',
   emptyTitle,
   emptyDescription,
@@ -299,13 +306,17 @@ export function MobileDiffViewer({
 
   return (
     <div className="flex flex-col gap-2">
-      {/* Compact sticky header with collapsible diff settings so code gets maximum room */}
+      {/* Compact header with collapsible diff settings so code gets maximum room */}
       <div
-        className={`sticky ${stickyHeaderTopClassName} z-20 rounded-xl border border-[#30363d] bg-[#161b22]/95 px-3 py-2 shadow-lg backdrop-blur`}
+        className={
+          embeddedHeader
+            ? 'rounded-xl border border-[#30363d] bg-[#161b22] px-3 py-2'
+            : `sticky ${stickyHeaderTopClassName} z-20 rounded-xl border border-[#30363d] bg-[#161b22]/95 px-3 py-2 shadow-lg backdrop-blur`
+        }
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-start gap-2">
-            {onBack && (
+            {!embeddedHeader && onBack && (
               <button
                 type="button"
                 onClick={onBack}
@@ -342,23 +353,36 @@ export function MobileDiffViewer({
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => void copyFilePath()}
-                className="mt-1 flex max-w-full items-center gap-1.5 text-left"
-                title="Copy file path"
-              >
-                <span className="break-all font-mono text-xs font-medium text-[#e6edf3]">
-                  {diff.oldPath ? `${diff.oldPath} → ${diff.path}` : diff.path}
-                </span>
-                <Copy className="h-3 w-3 shrink-0 text-[#6e7681]" />
-                {copiedPath && <span className="text-[10px] text-emerald-400">Copied</span>}
-              </button>
+              {!embeddedHeader && (
+                <button
+                  type="button"
+                  onClick={() => void copyFilePath()}
+                  className="mt-1 flex max-w-full items-center gap-1.5 text-left"
+                  title="Copy file path"
+                >
+                  <span className="break-all font-mono text-xs font-medium text-[#e6edf3]">
+                    {diff.oldPath ? `${diff.oldPath} → ${diff.path}` : diff.path}
+                  </span>
+                  <Copy className="h-3 w-3 shrink-0 text-[#6e7681]" />
+                  {copiedPath && <span className="text-[10px] text-emerald-400">Copied</span>}
+                </button>
+              )}
             </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {(onPrevFile || onNextFile) && (
+            {embeddedHeader && (
+              <button
+                type="button"
+                onClick={() => void copyFilePath()}
+                className="flex h-7 items-center justify-center rounded-lg border border-[#30363d] bg-[#0d1117] px-2 text-[#8b949e] hover:border-[#484f58] hover:text-[#e6edf3]"
+                aria-label="Copy file path"
+                title="Copy file path"
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {!embeddedHeader && (onPrevFile || onNextFile) && (
               <div className="flex items-center gap-1">
                 <button
                   type="button"

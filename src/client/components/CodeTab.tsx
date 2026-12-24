@@ -5,7 +5,6 @@ import {
   ChevronRight,
   Copy,
   FileCode2,
-  FileDiff,
   RefreshCw,
   Search,
   WrapText,
@@ -486,6 +485,242 @@ function SourceCodeViewer({
       ) : (
         <div className="overflow-auto">{codeBody}</div>
       )}
+    </div>
+  );
+}
+
+interface FilePaneHeaderProps {
+  selectedFile: RepoTreeFile;
+  selectedIndex: number;
+  navigationCount: number;
+  viewMode: 'source' | 'diff';
+  onChangeViewMode: (mode: 'source' | 'diff') => void;
+  hasWorkingDiff: boolean;
+  hasLastCommitDiff: boolean;
+  diffScope: DiffScope;
+  onChangeDiffScope: (scope: DiffScope) => void;
+  sourceMarks: SourceLineMarks | null;
+  file: RepoFileContent | null;
+  wrapSource: boolean;
+  onToggleWrapSource: () => void;
+  copied: boolean;
+  onCopySource: () => void;
+  onBack: () => void;
+  onPrevious: () => void;
+  onNext: () => void;
+  canPrevious: boolean;
+  canNext: boolean;
+}
+
+function FilePaneHeader({
+  selectedFile,
+  selectedIndex,
+  navigationCount,
+  viewMode,
+  onChangeViewMode,
+  hasWorkingDiff,
+  hasLastCommitDiff,
+  diffScope,
+  onChangeDiffScope,
+  sourceMarks,
+  file,
+  wrapSource,
+  onToggleWrapSource,
+  copied,
+  onCopySource,
+  onBack,
+  onPrevious,
+  onNext,
+  canPrevious,
+  canNext,
+}: FilePaneHeaderProps) {
+  const segmentedContainerClass =
+    'flex items-center rounded-lg border border-[#30363d] bg-[#0d1117] p-0.5';
+  const segmentedButtonBaseClass =
+    'h-6 rounded-md px-2.5 text-[11px] font-medium transition-colors';
+
+  return (
+    <div className="sticky top-[52px] z-20 rounded-xl border border-[#30363d] bg-[#161b22] px-3 py-2 lg:top-0">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3] lg:hidden"
+            aria-label="Back to files"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <FileCode2 className="h-4 w-4 shrink-0 text-sky-400" />
+          <span className="min-w-0 truncate text-xs font-semibold text-[#e6edf3]">
+            {fileNameOf(selectedFile.path)}
+          </span>
+          {selectedFile.status !== 'unchanged' && (
+            <FileStatusBadge status={selectedFile.status} showLabel />
+          )}
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+          <button
+            type="button"
+            onClick={onPrevious}
+            disabled={!canPrevious}
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3] disabled:opacity-35"
+            title="Previous file"
+            aria-label="Previous file"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onNext}
+            disabled={!canNext}
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3] disabled:opacity-35"
+            title="Next file"
+            aria-label="Next file"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+          <div className={`ml-1 ${segmentedContainerClass}`}>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('source')}
+              aria-pressed={viewMode === 'source'}
+              className={`${segmentedButtonBaseClass} ${
+                viewMode === 'source'
+                  ? 'bg-[#21262d] text-[#e6edf3]'
+                  : 'text-[#8b949e] hover:text-[#e6edf3]'
+              }`}
+            >
+              Source
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('diff')}
+              disabled={!hasWorkingDiff && !hasLastCommitDiff}
+              aria-pressed={viewMode === 'diff'}
+              className={`${segmentedButtonBaseClass} disabled:opacity-35 ${
+                viewMode === 'diff'
+                  ? 'bg-[#21262d] text-[#e6edf3]'
+                  : 'text-[#8b949e] hover:text-[#e6edf3]'
+              }`}
+            >
+              Diff
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#30363d] pt-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-0.5 text-[10px] text-[#8b949e]">
+          {selectedFile.path.split('/').map((part, index, parts) => (
+            <span key={`${part}-${index}`} className="inline-flex items-center gap-0.5">
+              {index > 0 && <ChevronRight className="h-2.5 w-2.5 text-[#6e7681]" />}
+              <span className={index === parts.length - 1 ? 'text-[#e6edf3]' : ''}>{part}</span>
+            </span>
+          ))}
+          {selectedIndex >= 0 && (
+            <span className="ml-1 font-mono text-[#6e7681]">
+              ({selectedIndex + 1}/{navigationCount})
+            </span>
+          )}
+        </div>
+
+        {viewMode === 'source' ? (
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            {hasSourceLineMarks(sourceMarks) && (
+              <span
+                className="mr-1 inline-flex items-center gap-1.5 rounded border border-[#30363d] bg-[#0d1117] px-1.5 py-0.5 text-[10px]"
+                title="Line markers from uncommitted changes against HEAD"
+              >
+                <span
+                  className="inline-flex items-center gap-0.5 text-emerald-300"
+                  title={`${sourceMarks.addedCount} added line${sourceMarks.addedCount === 1 ? '' : 's'}`}
+                >
+                  <span className="h-2 w-2 rounded-[2px] bg-emerald-400/80" />
+                  {`+${sourceMarks.addedCount}`}
+                </span>
+                <span
+                  className="inline-flex items-center gap-0.5 text-amber-300"
+                  title={`${sourceMarks.modifiedCount} modified line${sourceMarks.modifiedCount === 1 ? '' : 's'}`}
+                >
+                  <span className="h-2 w-2 rounded-[2px] bg-amber-400/80" />
+                  {`~${sourceMarks.modifiedCount}`}
+                </span>
+                <span
+                  className="inline-flex items-center gap-0.5 text-rose-300"
+                  title={`${sourceMarks.deletedCount} deleted line${sourceMarks.deletedCount === 1 ? '' : 's'}`}
+                >
+                  <span className="h-2 w-2 rounded-[2px] bg-rose-500/80" />
+                  {`−${sourceMarks.deletedCount}`}
+                </span>
+              </span>
+            )}
+            <span className="mr-1 text-[10px] text-[#6e7681]">
+              {file
+                ? `${formatBytes(file.byteSize)} · ${file.lineCount.toLocaleString()} lines`
+                : 'Loading file...'}
+            </span>
+            <button
+              type="button"
+              onClick={onToggleWrapSource}
+              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium ${
+                wrapSource
+                  ? 'bg-[#21262d] text-[#e6edf3]'
+                  : 'text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]'
+              }`}
+              title="Toggle source line wrapping"
+            >
+              <WrapText className="h-3 w-3" />
+              Wrap {wrapSource ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              onClick={onCopySource}
+              disabled={!file?.content}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3] disabled:opacity-35"
+            >
+              <Copy className="h-3 w-3" />
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            {(hasWorkingDiff || hasLastCommitDiff) && (
+              <div className={segmentedContainerClass}>
+                {hasWorkingDiff && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeDiffScope('working')}
+                    aria-pressed={diffScope === 'working'}
+                    className={`${segmentedButtonBaseClass} ${
+                      diffScope === 'working'
+                        ? 'bg-[#21262d] text-[#e6edf3]'
+                        : 'text-[#8b949e] hover:text-[#e6edf3]'
+                    }`}
+                  >
+                    Working
+                  </button>
+                )}
+                {hasLastCommitDiff && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeDiffScope('lastCommit')}
+                    aria-pressed={diffScope === 'lastCommit'}
+                    className={`${segmentedButtonBaseClass} ${
+                      diffScope === 'lastCommit'
+                        ? 'bg-[#21262d] text-[#e6edf3]'
+                        : 'text-[#8b949e] hover:text-[#e6edf3]'
+                    }`}
+                  >
+                    Last commit
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -999,142 +1234,28 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
             </div>
           ) : viewMode === 'source' ? (
             <div className="flex flex-col gap-2">
-              <div className="sticky top-[52px] z-20 rounded-lg border border-[#2b2b2b] bg-[#252526] px-3 py-2 shadow-lg lg:top-0">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedPath(null)}
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#cccccc] hover:bg-[#3c3c3c] lg:hidden"
-                      aria-label="Back to files"
-                    >
-                      <ArrowLeft className="h-4 w-4" />
-                    </button>
-                    <FileCode2 className="h-4 w-4 shrink-0 text-sky-400" />
-                    <span className="min-w-0 truncate text-xs text-[#cccccc]">
-                      {fileNameOf(selectedFile.path)}
-                    </span>
-                    {selectedFile.status !== 'unchanged' && (
-                      <FileStatusBadge status={selectedFile.status} showLabel />
-                    )}
-                  </div>
-
-                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-                    <button
-                      type="button"
-                      onClick={() => selectRelative(-1)}
-                      disabled={selectedIndex <= 0}
-                      className="flex h-6 w-6 items-center justify-center rounded text-[#cccccc] hover:bg-[#3c3c3c] disabled:opacity-35"
-                      title="Previous file"
-                      aria-label="Previous file"
-                    >
-                      <ChevronLeft className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => selectRelative(1)}
-                      disabled={selectedIndex < 0 || selectedIndex >= navigationFiles.length - 1}
-                      className="flex h-6 w-6 items-center justify-center rounded text-[#cccccc] hover:bg-[#3c3c3c] disabled:opacity-35"
-                      title="Next file"
-                      aria-label="Next file"
-                    >
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                    <div className="ml-1 flex items-center rounded border border-[#3c3c3c] bg-[#1e1e1e] p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setViewMode('source')}
-                        className="rounded-sm bg-[#37373d] px-2 py-0.5 text-[10px] font-medium text-white"
-                      >
-                        Source
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setViewMode('diff')}
-                        disabled={!hasWorkingDiff && !hasLastCommitDiff}
-                        className="rounded-sm px-2 py-0.5 text-[10px] font-medium text-[#cccccc] hover:bg-[#3c3c3c] disabled:opacity-35"
-                      >
-                        Diff
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#2b2b2b] pt-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-0.5 text-[10px] text-[#8b949e]">
-                    {selectedFile.path.split('/').map((part, index, parts) => (
-                      <span key={`${part}-${index}`} className="inline-flex items-center gap-0.5">
-                        {index > 0 && <ChevronRight className="h-2.5 w-2.5 text-[#6e7681]" />}
-                        <span className={index === parts.length - 1 ? 'text-[#cccccc]' : ''}>
-                          {part}
-                        </span>
-                      </span>
-                    ))}
-                    {selectedIndex >= 0 && (
-                      <span className="ml-1 font-mono text-[#6e7681]">
-                        ({selectedIndex + 1}/{navigationFiles.length})
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-end gap-1">
-                    {hasSourceLineMarks(sourceMarks) && (
-                      <span
-                        className="mr-1 inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-1.5 py-0.5 text-[10px]"
-                        title="Line markers from uncommitted changes against HEAD"
-                      >
-                        <span
-                          className="inline-flex items-center gap-0.5 text-emerald-300"
-                          title={`${sourceMarks.addedCount} added line${sourceMarks.addedCount === 1 ? '' : 's'}`}
-                        >
-                          <span className="h-2 w-2 rounded-[2px] bg-emerald-400/80" />
-                          {`+${sourceMarks.addedCount}`}
-                        </span>
-                        <span
-                          className="inline-flex items-center gap-0.5 text-amber-300"
-                          title={`${sourceMarks.modifiedCount} modified line${sourceMarks.modifiedCount === 1 ? '' : 's'}`}
-                        >
-                          <span className="h-2 w-2 rounded-[2px] bg-amber-400/80" />
-                          {`~${sourceMarks.modifiedCount}`}
-                        </span>
-                        <span
-                          className="inline-flex items-center gap-0.5 text-rose-300"
-                          title={`${sourceMarks.deletedCount} deleted line${sourceMarks.deletedCount === 1 ? '' : 's'}`}
-                        >
-                          <span className="h-2 w-2 rounded-[2px] bg-rose-500/80" />
-                          {`−${sourceMarks.deletedCount}`}
-                        </span>
-                      </span>
-                    )}
-                    <span className="mr-1 text-[10px] text-[#6e7681]">
-                      {file
-                        ? `${formatBytes(file.byteSize)} · ${file.lineCount.toLocaleString()} lines`
-                        : 'Loading file...'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setWrapSource((value) => !value)}
-                      className={`inline-flex h-6 items-center gap-1 rounded px-1.5 text-[10px] font-medium ${
-                        wrapSource
-                          ? 'bg-[#37373d] text-white'
-                          : 'text-[#cccccc] hover:bg-[#3c3c3c]'
-                      }`}
-                      title="Toggle source line wrapping"
-                    >
-                      <WrapText className="h-3 w-3" />
-                      Wrap {wrapSource ? 'ON' : 'OFF'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void copySource()}
-                      disabled={!file?.content}
-                      className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[10px] font-medium text-[#cccccc] hover:bg-[#3c3c3c] disabled:opacity-35"
-                    >
-                      <Copy className="h-3 w-3" />
-                      {copied ? 'Copied' : 'Copy'}
-                    </button>
-                  </div>
-                </div>
-              </div>
+              <FilePaneHeader
+                selectedFile={selectedFile}
+                selectedIndex={selectedIndex}
+                navigationCount={navigationFiles.length}
+                viewMode={viewMode}
+                onChangeViewMode={setViewMode}
+                hasWorkingDiff={hasWorkingDiff}
+                hasLastCommitDiff={hasLastCommitDiff}
+                diffScope={diffScope}
+                onChangeDiffScope={setDiffScope}
+                sourceMarks={sourceMarks}
+                file={file}
+                wrapSource={wrapSource}
+                onToggleWrapSource={() => setWrapSource((value) => !value)}
+                copied={copied}
+                onCopySource={() => void copySource()}
+                onBack={() => setSelectedPath(null)}
+                onPrevious={() => selectRelative(-1)}
+                onNext={() => selectRelative(1)}
+                canPrevious={selectedIndex > 0}
+                canNext={selectedIndex >= 0 && selectedIndex < navigationFiles.length - 1}
+              />
 
               {fileLoading && !file ? (
                 <div className="flex min-h-[320px] flex-col items-center justify-center rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center">
@@ -1151,55 +1272,28 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
             </div>
           ) : (
             <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-3 py-2">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPath(null)}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#30363d] bg-[#21262d] text-[#e6edf3] lg:hidden"
-                    aria-label="Back to files"
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                  </button>
-                  <FileDiff className="h-4 w-4 text-sky-400" />
-                  <span className="text-xs font-semibold text-[#e6edf3]">Diff preview</span>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('source')}
-                    className="rounded-lg border border-[#30363d] bg-[#0d1117] px-2 py-1 text-[11px] font-medium text-[#8b949e] hover:text-[#e6edf3]"
-                  >
-                    Source
-                  </button>
-                </div>
-                <div className="flex items-center gap-1">
-                  {hasWorkingDiff && (
-                    <button
-                      type="button"
-                      onClick={() => setDiffScope('working')}
-                      className={`rounded-lg px-2 py-1 text-[11px] font-medium ${
-                        diffScope === 'working'
-                          ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
-                          : 'text-[#8b949e] hover:text-[#e6edf3]'
-                      }`}
-                    >
-                      Working
-                    </button>
-                  )}
-                  {hasLastCommitDiff && (
-                    <button
-                      type="button"
-                      onClick={() => setDiffScope('lastCommit')}
-                      className={`rounded-lg px-2 py-1 text-[11px] font-medium ${
-                        diffScope === 'lastCommit'
-                          ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
-                          : 'text-[#8b949e] hover:text-[#e6edf3]'
-                      }`}
-                    >
-                      Last commit
-                    </button>
-                  )}
-                </div>
-              </div>
+              <FilePaneHeader
+                selectedFile={selectedFile}
+                selectedIndex={selectedIndex}
+                navigationCount={navigationFiles.length}
+                viewMode={viewMode}
+                onChangeViewMode={setViewMode}
+                hasWorkingDiff={hasWorkingDiff}
+                hasLastCommitDiff={hasLastCommitDiff}
+                diffScope={diffScope}
+                onChangeDiffScope={setDiffScope}
+                sourceMarks={sourceMarks}
+                file={file}
+                wrapSource={wrapSource}
+                onToggleWrapSource={() => setWrapSource((value) => !value)}
+                copied={copied}
+                onCopySource={() => void copySource()}
+                onBack={() => setSelectedPath(null)}
+                onPrevious={() => selectRelative(-1)}
+                onNext={() => selectRelative(1)}
+                canPrevious={selectedIndex > 0}
+                canNext={selectedIndex >= 0 && selectedIndex < navigationFiles.length - 1}
+              />
 
               <MobileDiffViewer
                 diff={diff}
@@ -1209,20 +1303,8 @@ export function CodeTab({ repoId, status, refreshTick }: CodeTabProps) {
                 onChangeContextLines={setContextLines}
                 preferences={diffPreferences}
                 onChangePreferences={setDiffPreferences}
-                onBack={!isDesktop ? () => setSelectedPath(null) : undefined}
+                embeddedHeader
                 sectionLabel={diffScope === 'working' ? selectedFile.section : 'last commit'}
-                filePositionLabel={
-                  selectedIndex >= 0
-                    ? `${selectedIndex + 1} / ${navigationFiles.length}`
-                    : undefined
-                }
-                onPrevFile={selectedIndex > 0 ? () => selectRelative(-1) : undefined}
-                onNextFile={
-                  selectedIndex >= 0 && selectedIndex < navigationFiles.length - 1
-                    ? () => selectRelative(1)
-                    : undefined
-                }
-                stickyHeaderTopClassName="top-[52px] lg:top-0"
               />
             </div>
           )}
