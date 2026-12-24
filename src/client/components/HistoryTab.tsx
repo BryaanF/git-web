@@ -42,6 +42,40 @@ import {
 import { CommitTypeBadge, FileStatusBadge, PushStateBadge } from './StatusBadge.tsx';
 import { UncommitDialog } from './UncommitDialog.tsx';
 
+export interface CommitCategorySection {
+  key: 'unpushed' | 'pushed';
+  label: string;
+  commits: CommitSummary[];
+}
+
+export const COMMIT_CATEGORY_LABELS: Record<'unpushed' | 'pushed', string> = {
+  unpushed: 'Unpushed (Committed)',
+  pushed: 'Pushed',
+};
+
+// Splits commits into display sections: unpushed (committed) first, then pushed
+// (including remote-only commits). Empty sections are omitted, order is preserved
+// within each section, and the input array is never mutated.
+export function groupCommitsByCategory(commits: CommitSummary[]): CommitCategorySection[] {
+  const unpushed: CommitSummary[] = [];
+  const pushed: CommitSummary[] = [];
+  for (const commit of commits) {
+    if (commit.pushState === 'unpushed') {
+      unpushed.push(commit);
+    } else {
+      pushed.push(commit);
+    }
+  }
+  const sections: CommitCategorySection[] = [];
+  if (unpushed.length > 0) {
+    sections.push({ key: 'unpushed', label: COMMIT_CATEGORY_LABELS.unpushed, commits: unpushed });
+  }
+  if (pushed.length > 0) {
+    sections.push({ key: 'pushed', label: COMMIT_CATEGORY_LABELS.pushed, commits: pushed });
+  }
+  return sections;
+}
+
 export interface CommitDetailPanelProps {
   selectedCommitSha: string;
   commitDetail: CommitDetail | null;
@@ -557,19 +591,28 @@ export function HistoryTab({
     return commits.filter((c) => c.pushState === filter);
   }, [commits, filter]);
 
+  // Sections shown in the list (Unpushed first, then Pushed), respecting the active filter chip.
+  const commitSections = useMemo(() => groupCommitsByCategory(filteredCommits), [filteredCommits]);
+
+  // First commit in displayed (grouped) order — drives desktop default selection.
+  const displayedCommits = useMemo(
+    () => commitSections.flatMap((section) => section.commits),
+    [commitSections],
+  );
+
   // On desktop, mirror GitHub Desktop by keeping a valid commit selected immediately
   useEffect(() => {
     if (!isDesktop || loading) return;
-    if (filteredCommits.length === 0) {
+    if (displayedCommits.length === 0) {
       if (selectedCommitSha !== null) {
         setSelectedCommitSha(null);
       }
       return;
     }
-    if (!selectedCommitSha || !filteredCommits.some((c) => c.sha === selectedCommitSha)) {
-      setSelectedCommitSha(filteredCommits[0].sha);
+    if (!selectedCommitSha || !displayedCommits.some((c) => c.sha === selectedCommitSha)) {
+      setSelectedCommitSha(displayedCommits[0].sha);
     }
-  }, [isDesktop, loading, filteredCommits, selectedCommitSha]);
+  }, [isDesktop, loading, displayedCommits, selectedCommitSha]);
 
   useEffect(() => {
     if (!selectedCommitSha) {
@@ -1031,52 +1074,61 @@ export function HistoryTab({
               <div className="rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center text-sm text-[#8b949e] lg:m-3">
                 Loading commit history...
               </div>
-            ) : filteredCommits.length === 0 ? (
+            ) : displayedCommits.length === 0 ? (
               <div className="rounded-2xl border border-[#30363d] bg-[#161b22] p-8 text-center text-sm text-[#8b949e] lg:m-3">
                 No commits matching this filter.
               </div>
             ) : (
               <div className="space-y-2 lg:space-y-0">
-                {filteredCommits.map((commit) => {
-                  const isSelected = commit.sha === selectedCommitSha;
-                  return (
-                    <button
-                      key={commit.sha}
-                      type="button"
-                      aria-current={isSelected ? 'true' : undefined}
-                      onClick={() => setSelectedCommitSha(commit.sha)}
-                      className={`w-full rounded-2xl border p-3.5 text-left transition lg:rounded-none lg:border-0 lg:border-b lg:border-[#30363d]/70 lg:px-3.5 lg:py-2.5 ${
-                        isSelected
-                          ? 'border-sky-500/60 bg-sky-500/10 lg:bg-[#1f6feb]/15 lg:shadow-[inset_3px_0_0_#38bdf8]'
-                          : 'border-[#30363d] bg-[#161b22] hover:border-[#484f58] lg:bg-transparent lg:hover:bg-[#161b22]/80'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-1 flex flex-wrap items-center gap-1.5">
-                            <PushStateBadge
-                              state={commit.pushState}
-                              remoteRef={commit.pushedToRefs[0]}
-                            />
-                            <CommitTypeBadge subject={commit.subject} />
-                            <span className="font-mono text-[11px] text-[#6e7681]">
-                              {commit.shortSha}
-                            </span>
+                {commitSections.map((section) => (
+                  <section key={section.key} aria-label={section.label} className="space-y-2 lg:space-y-0">
+                    <div className="flex items-center gap-2 px-1 pt-1 lg:border-b lg:border-[#30363d]/70 lg:bg-[#161b22] lg:px-3.5 lg:py-2">
+                      <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#8b949e]">
+                        {section.label} ({section.commits.length})
+                      </h4>
+                    </div>
+                    {section.commits.map((commit) => {
+                      const isSelected = commit.sha === selectedCommitSha;
+                      return (
+                        <button
+                          key={commit.sha}
+                          type="button"
+                          aria-current={isSelected ? 'true' : undefined}
+                          onClick={() => setSelectedCommitSha(commit.sha)}
+                          className={`w-full rounded-2xl border p-3.5 text-left transition lg:rounded-none lg:border-0 lg:border-b lg:border-[#30363d]/70 lg:px-3.5 lg:py-2.5 ${
+                            isSelected
+                              ? 'border-sky-500/60 bg-sky-500/10 lg:bg-[#1f6feb]/15 lg:shadow-[inset_3px_0_0_#38bdf8]'
+                              : 'border-[#30363d] bg-[#161b22] hover:border-[#484f58] lg:bg-transparent lg:hover:bg-[#161b22]/80'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                                <PushStateBadge
+                                  state={commit.pushState}
+                                  remoteRef={commit.pushedToRefs[0]}
+                                />
+                                <CommitTypeBadge subject={commit.subject} />
+                                <span className="font-mono text-[11px] text-[#6e7681]">
+                                  {commit.shortSha}
+                                </span>
+                              </div>
+                              <div className="line-clamp-2 text-sm font-medium text-[#e6edf3] lg:text-[13px]">
+                                {commit.subject}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#8b949e]">
+                                <span>{commit.authorName}</span>
+                                <span>·</span>
+                                <span>{commit.relativeDate}</span>
+                              </div>
+                            </div>
+                            <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-[#484f58] lg:hidden" />
                           </div>
-                          <div className="line-clamp-2 text-sm font-medium text-[#e6edf3] lg:text-[13px]">
-                            {commit.subject}
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#8b949e]">
-                            <span>{commit.authorName}</span>
-                            <span>·</span>
-                            <span>{commit.relativeDate}</span>
-                          </div>
-                        </div>
-                        <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-[#484f58] lg:hidden" />
-                      </div>
-                    </button>
-                  );
-                })}
+                        </button>
+                      );
+                    })}
+                  </section>
+                ))}
 
                 {hasMore && (
                   <div className="pt-1 lg:p-2.5">

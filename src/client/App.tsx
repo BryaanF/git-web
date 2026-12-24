@@ -418,7 +418,7 @@ export function App() {
                 }`}
               >
                 <History className="h-3.5 w-3.5" />
-                History &amp; Pushed
+                History
                 {status.ahead > 0 && (
                   <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
                     ↑{status.ahead}
