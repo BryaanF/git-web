@@ -1077,7 +1077,7 @@ export async function getCommitHistory(
       rawLine.split('\t');
 
     if (fullRef.startsWith('refs/remotes/')) {
-      if (shortName && !shortName.endsWith('/HEAD')) {
+      if (shortName && fullRef && !fullRef.endsWith('/HEAD')) {
         allRemoteRefs.push(shortName);
       }
       continue;
@@ -2063,7 +2063,7 @@ export async function listBranches(repoPath: string): Promise<BranchItem[]> {
   for (const line of res.stdout.split(/\r?\n/)) {
     if (!line.trim()) continue;
     const [refname, shortName, headMark, upstream, track, sha, subject, date] = line.split('\t');
-    if (shortName.endsWith('/HEAD')) continue;
+    if (refname.endsWith('/HEAD')) continue;
 
     let ahead: number | undefined;
     let behind: number | undefined;

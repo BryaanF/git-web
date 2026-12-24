@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { runGit } from '../src/server/git/runner.ts';
 import {
   createTrackingBranch,
+  getCommitHistory,
   getRepoStatus,
   listBranches,
   setBranchUpstream,
@@ -261,6 +262,41 @@ test('createTrackingBranch rejects existing and invalid branch names', async () 
 
     assert.equal(await currentBranch(repoPath), 'main');
     assert.equal(await refExists(repoPath, 'refs/heads/-x'), false);
+  } finally {
+    await fs.rm(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('refs/remotes/origin/HEAD symref is hidden from branch list and remote refs', async () => {
+  const { tmpBase, repoPath } = await makeTrackingRepo('gitdock-upstream-remote-head-');
+  try {
+    await runGit(repoPath, ['remote', 'set-head', 'origin', 'main']);
+    assert.equal(await refExists(repoPath, 'refs/remotes/origin/HEAD'), true);
+
+    const branches = await listBranches(repoPath);
+    assert.equal(
+      branches.some((branch) => branch.name === 'origin' || branch.shortName === 'origin'),
+      false,
+      'symref shortName should not appear as a branch named origin',
+    );
+    const remoteBranches = branches.filter((branch) => branch.isRemote);
+    assert.equal(
+      remoteBranches.some((branch) => branch.name.endsWith('/HEAD') || branch.shortName.endsWith('/HEAD')),
+      false,
+      'no remote branch should end with /HEAD',
+    );
+    assert.deepEqual(remoteBranches.map((branch) => branch.shortName), ['origin/main']);
+
+    // Exercise allRemoteRefs in getCommitHistory (no upstream -> falls back to all remote refs)
+    await unsetBranchUpstream(repoPath, 'main');
+    const history = await getCommitHistory(repoPath);
+    assert.equal(history.commits.length > 0, true);
+    assert.equal(
+      history.commits[0].pushedToRefs.includes('origin'),
+      false,
+      'symref shortName origin must not be treated as a remote ref',
+    );
+    assert.deepEqual(history.commits[0].pushedToRefs, ['origin/main']);
   } finally {
     await fs.rm(tmpBase, { recursive: true, force: true });
   }
