@@ -49,7 +49,7 @@ export interface CommitCategorySection {
 }
 
 export const COMMIT_CATEGORY_LABELS: Record<'unpushed' | 'pushed', string> = {
-  unpushed: 'Unpushed (Committed)',
+  unpushed: 'Unpushed (Local Committed)',
   pushed: 'Pushed',
 };
 

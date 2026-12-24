@@ -87,7 +87,7 @@ test('groupCommitsByCategory omits empty sections', () => {
   const unpushedSections = groupCommitsByCategory(onlyUnpushed);
   assert.deepEqual(
     unpushedSections.map((s) => [s.key, s.label, s.commits.map((c) => c.shortSha)]),
-    [['unpushed', 'Unpushed (Committed)', ['u1', 'u2']]],
+    [['unpushed', 'Unpushed (Local Committed)', ['u1', 'u2']]],
   );
 
   const onlyPushed = [makeCommit('pushed', 'p1'), makeCommit('remote_only', 'r1')];
@@ -98,7 +98,7 @@ test('groupCommitsByCategory omits empty sections', () => {
   );
 });
 
-test('groupCommitsByCategory orders Unpushed (Committed) before Pushed and groups remote_only with Pushed', () => {
+test('groupCommitsByCategory orders Unpushed (Local Committed) before Pushed and groups remote_only with Pushed', () => {
   const input = [
     makeCommit('pushed', 'p1'),
     makeCommit('unpushed', 'u1'),
@@ -115,7 +115,7 @@ test('groupCommitsByCategory orders Unpushed (Committed) before Pushed and group
   );
   assert.deepEqual(
     sections.map((s) => s.label),
-    ['Unpushed (Committed)', 'Pushed'],
+    ['Unpushed (Local Committed)', 'Pushed'],
   );
   assert.deepEqual(
     sections[0].commits.map((c) => c.shortSha),
@@ -167,7 +167,7 @@ test('groupCommitsByCategory filters by active chip via grouped non-empty sectio
   );
   assert.deepEqual(
     unpushedOnly.map((s) => [s.label, s.commits.map((c) => c.shortSha)]),
-    [['Unpushed (Committed)', ['u1']]],
+    [['Unpushed (Local Committed)', ['u1']]],
   );
 
   // Active "pushed" chip only carries pushed commits -> only one section.
@@ -185,7 +185,7 @@ test('HistoryTab renders section headings from grouped commits and selects first
   assert.match(source, /displayedCommits\[0\]\.sha/);
   assert.match(source, /Load older commits/);
   assert.match(source, /No commits matching this filter\./);
-  assert.match(source, /Unpushed \(Committed\)/);
+  assert.match(source, /Unpushed \(Local Committed\)/);
 });
 
 test('desktop nav label is History and keeps ahead badging', () => {
